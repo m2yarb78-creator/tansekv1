@@ -1,10 +1,36 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
-  School,
-  Teacher,
-  StageSubjectConfig,
+  User,
+  onAuthStateChanged,
+  signInWithPopup,
+} from 'firebase/auth';
+import {
+  collection,
+  doc,
+  onSnapshot,
+  query,
+  where,
+} from 'firebase/firestore';
+import {
+  ADMIN_PRIMARY_EMAIL,
+  OperationType,
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  testConnection,
+} from './firebase';
+import {
+  DefaultQuotasConfig,
+  Instruction,
   LeadershipMember,
+  School,
+  SchoolDirectoryEntry,
+  SchoolPrivateCredential,
   SchoolStaffMember,
+  StageSubjectConfig,
+  SyncStatus,
+  Teacher,
 } from './types';
 import {
   INITIAL_SCHOOLS,
@@ -13,6 +39,34 @@ import {
   INITIAL_LEADERSHIP,
   INITIAL_SCHOOL_STAFF,
 } from './utils/initialData';
+import {
+  clearPrincipalRole,
+  ensureAdminDoc,
+  fetchAdminSecurityPassword,
+  fetchPublicSchoolDirectory,
+  isFirebaseAdminUser,
+  seedInitialDataIfNeeded,
+  syncAddSchool,
+  syncBatchImportTeachers,
+  syncClearAllTeachers,
+  syncDeleteCustomReport,
+  syncDeleteInstruction,
+  syncDeleteLeadership,
+  syncDeleteSchool,
+  syncDeleteStaff,
+  syncDeleteTeacher,
+  syncRestoreSchoolBackup,
+  syncSaveCustomReport,
+  syncSaveGlobalSettings,
+  syncUpdateAdminPassword,
+  syncUpdateSchool,
+  syncUpsertInstruction,
+  syncUpsertLeadership,
+  syncUpsertStaff,
+  syncUpsertTeacher,
+  tsToIso,
+  verifyAndBindPrincipalRole,
+} from './utils/firestoreSync';
 
 import Dashboard from './components/Dashboard';
 import UnifiedCensusForm from './components/UnifiedCensusForm';
@@ -24,6 +78,8 @@ import BackupRestore from './components/BackupRestore';
 import SettingsView from './components/SettingsView';
 import LeadershipManager from './components/LeadershipManager';
 import SchoolPrincipalPortal from './components/SchoolPrincipalPortal';
+import InstructionsManager from './components/InstructionsManager';
+import SyncStatusBadge from './components/SyncStatusBadge';
 
 import {
   LayoutDashboard,
@@ -40,8 +96,21 @@ import {
   LogOut,
   Menu,
   X,
+  Megaphone,
+  Loader2,
+  RefreshCw,
 } from 'lucide-react';
 import { motion } from 'motion/react';
+
+const DEFAULT_QUOTAS_FALLBACK: DefaultQuotasConfig = {
+  primary: Number(localStorage.getItem('default_quota_primary')) || 20,
+  preparatory: Number(localStorage.getItem('default_quota_preparatory')) || 18,
+  secondary: Number(localStorage.getItem('default_quota_secondary')) || 18,
+  basic_education: 20,
+  languages: 20,
+  secondary_general: 18,
+  secondary_technical: 18,
+};
 
 export default function App() {
   const [schools, setSchools] = useState<School[]>(() => {
@@ -66,6 +135,19 @@ export default function App() {
     return checked;
   });
 
+  const [directorySchools, setDirectorySchools] = useState<SchoolDirectoryEntry[]>(() => {
+    const saved = localStorage.getItem('tansik_school_directory');
+    if (saved) {
+      try {
+        return JSON.parse(saved);
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  });
+
+  const [schoolCredentials, setSchoolCredentials] = useState<Record<string, SchoolPrivateCredential>>({});
   const [teachers, setTeachers] = useState<Teacher[]>(() => {
     const saved = localStorage.getItem('tansik_teachers');
     return saved ? JSON.parse(saved) : INITIAL_TEACHERS;
@@ -91,6 +173,18 @@ export default function App() {
     return INITIAL_SUBJECTS;
   });
 
+  const [defaultQuotas, setDefaultQuotas] = useState<DefaultQuotasConfig>(() => {
+    const saved = localStorage.getItem('tansik_default_quotas');
+    if (saved) {
+      try {
+        return { ...DEFAULT_QUOTAS_FALLBACK, ...JSON.parse(saved) };
+      } catch {
+        return DEFAULT_QUOTAS_FALLBACK;
+      }
+    }
+    return DEFAULT_QUOTAS_FALLBACK;
+  });
+
   const [customReports, setCustomReports] = useState<Record<string, any>>(() => {
     const saved = localStorage.getItem('tansik_custom_reports');
     return saved ? JSON.parse(saved) : {};
@@ -106,18 +200,57 @@ export default function App() {
     return saved ? JSON.parse(saved) : INITIAL_SCHOOL_STAFF;
   });
 
+  const [instructions, setInstructions] = useState<Instruction[]>(() => {
+    const saved = localStorage.getItem('tansik_instructions');
+    return saved ? JSON.parse(saved) : [];
+  });
+
+  const [adminPasswordValue, setAdminPasswordValue] = useState<string>(
+    () => localStorage.getItem('tansik_admin_password') || 'admin123'
+  );
+
+  // Portal & Auth States
   const [portalMode, setPortalMode] = useState<
     'selection' | 'admin_login' | 'admin_dashboard' | 'principal_portal'
   >('selection');
   const [adminLoginPass, setAdminLoginPass] = useState('');
   const [adminLoginError, setAdminLoginError] = useState('');
+  const [isAdminLoggingIn, setIsAdminLoggingIn] = useState(false);
+  const [isAdminVerified, setIsAdminVerified] = useState(false);
+  const [authenticatedSchoolId, setAuthenticatedSchoolId] = useState<string | null>(null);
+  const [revocationNotice, setRevocationNotice] = useState('');
   const [activeTab, setActiveTab] = useState('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // Sync to localStorage
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(
+    typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'synced'
+  );
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(() =>
+    localStorage.getItem('tansik_last_synced_at')
+  );
+
+  const principalPassRef = useRef<string>('');
+
+  const markSynced = useCallback(() => {
+    const now = new Date().toISOString();
+    setLastSyncedAt(now);
+    localStorage.setItem('tansik_last_synced_at', now);
+    setSyncStatus(navigator.onLine ? 'synced' : 'offline');
+  }, []);
+
+  // LocalStorage fallback mirrors
   useEffect(() => {
     localStorage.setItem('tansik_schools', JSON.stringify(schools));
   }, [schools]);
+
+  useEffect(() => {
+    localStorage.setItem('tansik_school_directory', JSON.stringify(directorySchools));
+  }, [directorySchools]);
 
   useEffect(() => {
     localStorage.setItem('tansik_teachers', JSON.stringify(teachers));
@@ -126,6 +259,10 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('tansik_subjects', JSON.stringify(stageSubjects));
   }, [stageSubjects]);
+
+  useEffect(() => {
+    localStorage.setItem('tansik_default_quotas', JSON.stringify(defaultQuotas));
+  }, [defaultQuotas]);
 
   useEffect(() => {
     localStorage.setItem('tansik_custom_reports', JSON.stringify(customReports));
@@ -139,28 +276,678 @@ export default function App() {
     localStorage.setItem('tansik_school_staff', JSON.stringify(schoolStaff));
   }, [schoolStaff]);
 
+  useEffect(() => {
+    localStorage.setItem('tansik_instructions', JSON.stringify(instructions));
+  }, [instructions]);
+
+  // Firebase Auth listener + initial connection check + public school directory
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+      if (user) {
+        const adminOk = await isFirebaseAdminUser(user);
+        setIsAdminVerified(adminOk);
+      } else {
+        setIsAdminVerified(false);
+      }
+    });
+
+    testConnection().then((ok) => {
+      if (!ok) {
+        setSyncStatus('offline');
+      }
+    });
+
+    fetchPublicSchoolDirectory()
+      .then((dir) => {
+        if (dir && dir.length > 0) {
+          setDirectorySchools(dir);
+          markSynced();
+        }
+      })
+      .catch(() => {
+        // Offline or directory empty prior to initial admin seed
+      });
+
+    return () => unsub();
+  }, [markSynced]);
+
+  // Network online/offline & automatic reconnection sync
+  const handleSyncNow = useCallback(async () => {
+    if (!navigator.onLine) {
+      setIsOnline(false);
+      setSyncStatus('offline');
+      return;
+    }
+
+    setSyncStatus('syncing');
+    try {
+      const ok = await testConnection();
+      if (!ok) {
+        setSyncStatus('offline');
+        return;
+      }
+      const dir = await fetchPublicSchoolDirectory();
+      if (dir && dir.length > 0) {
+        setDirectorySchools(dir);
+      }
+      if (
+        portalMode === 'principal_portal' &&
+        authenticatedSchoolId &&
+        auth.currentUser &&
+        principalPassRef.current
+      ) {
+        const res = await verifyAndBindPrincipalRole(
+          authenticatedSchoolId,
+          principalPassRef.current,
+          auth.currentUser
+        );
+        if ('reason' in res) {
+          setAuthenticatedSchoolId(null);
+          setRevocationNotice(res.reason);
+        }
+      }
+      markSynced();
+    } catch {
+      setSyncStatus('error');
+    }
+  }, [authenticatedSchoolId, markSynced, portalMode]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOnline(true);
+      handleSyncNow();
+    };
+    const onOffline = () => {
+      setIsOnline(false);
+      setSyncStatus('offline');
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [handleSyncNow]);
+
+  // Scoped Real-Time Firestore Listeners — Admin Mode
+  useEffect(() => {
+    if (!authReady || !firebaseUser || portalMode !== 'admin_dashboard' || !isAdminVerified) {
+      return;
+    }
+
+    setSyncStatus('syncing');
+
+    const unsubs = [
+      onSnapshot(
+        collection(db, 'schools'),
+        (snap) => {
+          const list: School[] = snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: data.id || d.id,
+              code: String(data.code || ''),
+              name: String(data.name || ''),
+              stage: data.stage || 'primary',
+              type: data.type || 'مشترك',
+              classesCount: Number(data.classesCount ?? 0),
+              classesPerGrade: data.classesPerGrade || {},
+              academicYear: String(data.academicYear || '2025/2026'),
+              address: data.address || '',
+              boysCount: Number(data.boysCount ?? data.studentBoysCount ?? 0),
+              girlsCount: Number(data.girlsCount ?? data.studentGirlsCount ?? 0),
+              studentBoysCount: Number(data.studentBoysCount ?? data.boysCount ?? 0),
+              studentGirlsCount: Number(data.studentGirlsCount ?? data.girlsCount ?? 0),
+              studentTotalCount: Number(data.studentTotalCount ?? 0),
+              createdAt: tsToIso(data.createdAt),
+              updatedAt: tsToIso(data.updatedAt),
+            };
+          });
+          setSchools(list);
+          markSynced();
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'schools')
+      ),
+
+      onSnapshot(
+        collection(db, 'schoolDirectory'),
+        (snap) => {
+          const dir: SchoolDirectoryEntry[] = snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: data.id || d.id,
+              code: String(data.code || ''),
+              name: String(data.name || ''),
+              stage: data.stage || 'primary',
+              type: data.type || 'مشترك',
+              isPublic: Boolean(data.isPublic),
+              updatedAt: tsToIso(data.updatedAt),
+            };
+          });
+          setDirectorySchools(dir);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'schoolDirectory')
+      ),
+
+      onSnapshot(
+        collection(db, 'schools_private'),
+        (snap) => {
+          const creds: Record<string, SchoolPrivateCredential> = {};
+          snap.docs.forEach((d) => {
+            const data = d.data();
+            creds[d.id] = {
+              schoolId: String(data.schoolId || d.id),
+              password: String(data.password || '123456'),
+              isActive: data.isActive !== false,
+              updatedAt: tsToIso(data.updatedAt),
+            };
+          });
+          setSchoolCredentials(creds);
+          markSynced();
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'schools_private')
+      ),
+
+      onSnapshot(
+        collection(db, 'teachers'),
+        (snap) => {
+          const list: Teacher[] = snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: data.id || d.id,
+              name: String(data.name || ''),
+              nationalId: String(data.nationalId || ''),
+              code: String(data.code || ''),
+              subject: String(data.subject || ''),
+              schoolId: String(data.schoolId || ''),
+              schoolName: String(data.schoolName || ''),
+              jobDegree: String(data.jobDegree || 'معلم'),
+              legalQuota: Number(data.legalQuota ?? 18),
+              actualHours: Number(data.actualHours ?? 18),
+              status: data.status || 'أصلي',
+              targetSchoolName: data.targetSchoolName || '',
+              phone: data.phone || '',
+              address: data.address || '',
+              qualification: data.qualification || '',
+              birthDate: data.birthDate || '',
+              notes: data.notes || '',
+              updatedAt: tsToIso(data.updatedAt),
+            };
+          });
+          setTeachers(list);
+          markSynced();
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'teachers')
+      ),
+
+      onSnapshot(
+        collection(db, 'schoolStaff'),
+        (snap) => {
+          const list: SchoolStaffMember[] = snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: data.id || d.id,
+              schoolId: String(data.schoolId || ''),
+              schoolName: String(data.schoolName || ''),
+              name: String(data.name || ''),
+              nationalId: String(data.nationalId || ''),
+              code: String(data.code || ''),
+              roleType: data.roleType || 'إداري',
+              jobTitle: String(data.jobTitle || ''),
+              address: data.address || '',
+              phone: data.phone || '',
+              qualification: data.qualification || '',
+              birthDate: data.birthDate || '',
+              notes: data.notes || '',
+              updatedAt: tsToIso(data.updatedAt),
+            };
+          });
+          setSchoolStaff(list);
+          markSynced();
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'schoolStaff')
+      ),
+
+      onSnapshot(
+        collection(db, 'leadership'),
+        (snap) => {
+          const list: LeadershipMember[] = snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: data.id || d.id,
+              schoolId: String(data.schoolId || ''),
+              schoolName: String(data.schoolName || ''),
+              name: String(data.name || ''),
+              position: data.position === 'وكيل' ? 'وكيل' : 'مدير مدرسة',
+              nationalId: String(data.nationalId || ''),
+              code: String(data.code || ''),
+              phone: String(data.phone || ''),
+              decisionNumber: data.decisionNumber || '',
+              notes: data.notes || '',
+              updatedAt: tsToIso(data.updatedAt),
+            };
+          });
+          setLeadership(list);
+          markSynced();
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'leadership')
+      ),
+
+      onSnapshot(
+        collection(db, 'instructions'),
+        (snap) => {
+          const list: Instruction[] = snap.docs
+            .map((d) => {
+              const data = d.data();
+              return {
+                id: data.id || d.id,
+                title: String(data.title || ''),
+                body: String(data.body || ''),
+                priority: data.priority || 'عادي',
+                targetStage: String(data.targetStage || 'all'),
+                isActive: Boolean(data.isActive),
+                createdAt: tsToIso(data.createdAt),
+                updatedAt: tsToIso(data.updatedAt),
+              };
+            })
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+          setInstructions(list);
+          markSynced();
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'instructions')
+      ),
+
+      onSnapshot(
+        collection(db, 'customReports'),
+        (snap) => {
+          const map: Record<string, any> = {};
+          snap.docs.forEach((d) => {
+            const data = d.data();
+            map[d.id] = {
+              ...data,
+              updatedAt: tsToIso(data.updatedAt),
+            };
+          });
+          setCustomReports(map);
+          markSynced();
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'customReports')
+      ),
+
+      onSnapshot(
+        doc(db, 'settings', 'global'),
+        (snap) => {
+          if (snap.exists()) {
+            const data = snap.data();
+            if (data.stageSubjects) {
+              setStageSubjects(data.stageSubjects as StageSubjectConfig);
+            }
+            if (data.defaultQuotas) {
+              setDefaultQuotas({
+                ...DEFAULT_QUOTAS_FALLBACK,
+                ...(data.defaultQuotas as DefaultQuotasConfig),
+              });
+            }
+            markSynced();
+          }
+        },
+        (err) => handleFirestoreError(err, OperationType.GET, 'settings/global')
+      ),
+
+      onSnapshot(
+        doc(db, 'settings', 'admin_security'),
+        (snap) => {
+          if (snap.exists()) {
+            const pwd = String(snap.data()?.adminPassword || 'admin123');
+            setAdminPasswordValue(pwd);
+            localStorage.setItem('tansik_admin_password', pwd);
+          }
+        },
+        (err) => handleFirestoreError(err, OperationType.GET, 'settings/admin_security')
+      ),
+    ];
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [authReady, firebaseUser, portalMode, isAdminVerified, markSynced]);
+
+  // Scoped Real-Time Firestore Listeners — Principal Mode
+  useEffect(() => {
+    if (!authReady || !firebaseUser || portalMode !== 'principal_portal' || !authenticatedSchoolId) {
+      return;
+    }
+
+    setSyncStatus('syncing');
+
+    const handlePrincipalListenerError = (err: any, op: OperationType, path: string) => {
+      const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+      if (msg.includes('permission') || msg.includes('insufficient')) {
+        console.error('Principal access revoked or credentials changed:', path, msg);
+        setAuthenticatedSchoolId(null);
+        setRevocationNotice(
+          'تم تغيير كلمة مرور المدرسة أو إيقاف الحساب من الإدارة. يرجى إعادة تسجيل الدخول.'
+        );
+        return;
+      }
+      handleFirestoreError(err, op, path);
+    };
+
+    const unsubs = [
+      onSnapshot(
+        query(collection(db, 'schools'), where('id', '==', authenticatedSchoolId)),
+        (snap) => {
+          if (!snap.empty) {
+            const d = snap.docs[0];
+            const data = d.data();
+            const liveSchool: School = {
+              id: data.id || d.id,
+              code: String(data.code || ''),
+              name: String(data.name || ''),
+              stage: data.stage || 'primary',
+              type: data.type || 'مشترك',
+              classesCount: Number(data.classesCount ?? 0),
+              classesPerGrade: data.classesPerGrade || {},
+              academicYear: String(data.academicYear || '2025/2026'),
+              address: data.address || '',
+              boysCount: Number(data.boysCount ?? data.studentBoysCount ?? 0),
+              girlsCount: Number(data.girlsCount ?? data.studentGirlsCount ?? 0),
+              studentBoysCount: Number(data.studentBoysCount ?? data.boysCount ?? 0),
+              studentGirlsCount: Number(data.studentGirlsCount ?? data.girlsCount ?? 0),
+              studentTotalCount: Number(data.studentTotalCount ?? 0),
+              createdAt: tsToIso(data.createdAt),
+              updatedAt: tsToIso(data.updatedAt),
+            };
+            setSchools((prev) => {
+              const exists = prev.some((s) => s.id === liveSchool.id);
+              return exists
+                ? prev.map((s) => (s.id === liveSchool.id ? { ...s, ...liveSchool } : s))
+                : [...prev, liveSchool];
+            });
+          }
+          markSynced();
+        },
+        (err) => handlePrincipalListenerError(err, OperationType.LIST, `schools/${authenticatedSchoolId}`)
+      ),
+
+      onSnapshot(
+        query(collection(db, 'teachers'), where('schoolId', '==', authenticatedSchoolId)),
+        (snap) => {
+          const list: Teacher[] = snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: data.id || d.id,
+              name: String(data.name || ''),
+              nationalId: String(data.nationalId || ''),
+              code: String(data.code || ''),
+              subject: String(data.subject || ''),
+              schoolId: String(data.schoolId || ''),
+              schoolName: String(data.schoolName || ''),
+              jobDegree: String(data.jobDegree || 'معلم'),
+              legalQuota: Number(data.legalQuota ?? 18),
+              actualHours: Number(data.actualHours ?? 18),
+              status: data.status || 'أصلي',
+              targetSchoolName: data.targetSchoolName || '',
+              phone: data.phone || '',
+              address: data.address || '',
+              qualification: data.qualification || '',
+              birthDate: data.birthDate || '',
+              notes: data.notes || '',
+              updatedAt: tsToIso(data.updatedAt),
+            };
+          });
+          setTeachers((prev) => [
+            ...prev.filter((t) => t.schoolId !== authenticatedSchoolId),
+            ...list,
+          ]);
+          markSynced();
+        },
+        (err) => handlePrincipalListenerError(err, OperationType.LIST, 'teachers')
+      ),
+
+      onSnapshot(
+        query(collection(db, 'schoolStaff'), where('schoolId', '==', authenticatedSchoolId)),
+        (snap) => {
+          const list: SchoolStaffMember[] = snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: data.id || d.id,
+              schoolId: String(data.schoolId || ''),
+              schoolName: String(data.schoolName || ''),
+              name: String(data.name || ''),
+              nationalId: String(data.nationalId || ''),
+              code: String(data.code || ''),
+              roleType: data.roleType || 'إداري',
+              jobTitle: String(data.jobTitle || ''),
+              address: data.address || '',
+              phone: data.phone || '',
+              qualification: data.qualification || '',
+              birthDate: data.birthDate || '',
+              notes: data.notes || '',
+              updatedAt: tsToIso(data.updatedAt),
+            };
+          });
+          setSchoolStaff((prev) => [
+            ...prev.filter((s) => s.schoolId !== authenticatedSchoolId),
+            ...list,
+          ]);
+          markSynced();
+        },
+        (err) => handlePrincipalListenerError(err, OperationType.LIST, 'schoolStaff')
+      ),
+
+      onSnapshot(
+        query(collection(db, 'leadership'), where('schoolId', '==', authenticatedSchoolId)),
+        (snap) => {
+          const list: LeadershipMember[] = snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: data.id || d.id,
+              schoolId: String(data.schoolId || ''),
+              schoolName: String(data.schoolName || ''),
+              name: String(data.name || ''),
+              position: data.position === 'وكيل' ? 'وكيل' : 'مدير مدرسة',
+              nationalId: String(data.nationalId || ''),
+              code: String(data.code || ''),
+              phone: String(data.phone || ''),
+              decisionNumber: data.decisionNumber || '',
+              notes: data.notes || '',
+              updatedAt: tsToIso(data.updatedAt),
+            };
+          });
+          setLeadership((prev) => [
+            ...prev.filter((l) => l.schoolId !== authenticatedSchoolId),
+            ...list,
+          ]);
+          markSynced();
+        },
+        (err) => handlePrincipalListenerError(err, OperationType.LIST, 'leadership')
+      ),
+
+      onSnapshot(
+        doc(db, 'customReports', authenticatedSchoolId),
+        (snap) => {
+          if (snap.exists()) {
+            const data = snap.data();
+            setCustomReports((prev) => ({
+              ...prev,
+              [authenticatedSchoolId]: {
+                ...data,
+                updatedAt: tsToIso(data.updatedAt),
+              },
+            }));
+          } else {
+            setCustomReports((prev) => {
+              const next = { ...prev };
+              delete next[authenticatedSchoolId];
+              return next;
+            });
+          }
+          markSynced();
+        },
+        (err) =>
+          handlePrincipalListenerError(err, OperationType.GET, `customReports/${authenticatedSchoolId}`)
+      ),
+
+      onSnapshot(
+        doc(db, 'settings', 'global'),
+        (snap) => {
+          if (snap.exists()) {
+            const data = snap.data();
+            if (data.stageSubjects) {
+              setStageSubjects(data.stageSubjects as StageSubjectConfig);
+            }
+            if (data.defaultQuotas) {
+              setDefaultQuotas({
+                ...DEFAULT_QUOTAS_FALLBACK,
+                ...(data.defaultQuotas as DefaultQuotasConfig),
+              });
+            }
+            markSynced();
+          }
+        },
+        (err) => handlePrincipalListenerError(err, OperationType.GET, 'settings/global')
+      ),
+
+      onSnapshot(
+        query(collection(db, 'instructions'), where('isActive', '==', true)),
+        (snap) => {
+          const list: Instruction[] = snap.docs
+            .map((d) => {
+              const data = d.data();
+              return {
+                id: data.id || d.id,
+                title: String(data.title || ''),
+                body: String(data.body || ''),
+                priority: data.priority || 'عادي',
+                targetStage: String(data.targetStage || 'all'),
+                isActive: Boolean(data.isActive),
+                createdAt: tsToIso(data.createdAt),
+                updatedAt: tsToIso(data.updatedAt),
+              };
+            })
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+          setInstructions(list);
+          markSynced();
+        },
+        (err) => handlePrincipalListenerError(err, OperationType.LIST, 'instructions')
+      ),
+    ];
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [authReady, firebaseUser, portalMode, authenticatedSchoolId, markSynced]);
+
+  const runSyncTask = useCallback(
+    async (task: () => Promise<void>) => {
+      setSyncStatus(navigator.onLine ? 'syncing' : 'offline');
+      try {
+        await task();
+        markSynced();
+      } catch (err) {
+        setSyncStatus(navigator.onLine ? 'error' : 'offline');
+        throw err;
+      }
+    },
+    [markSynced]
+  );
+
+  // Merge private school passwords + active flags ONLY for Admin views
+  const schoolsForAdmin = useMemo(
+    () =>
+      schools.map((s) => ({
+        ...s,
+        password: schoolCredentials[s.id]?.password ?? s.password,
+        isActive: schoolCredentials[s.id]?.isActive ?? (s.isActive !== false),
+      })),
+    [schools, schoolCredentials]
+  );
+
   // Handlers
   const handleAddSchool = (newSch: Omit<School, 'id' | 'createdAt'>) => {
     const password =
-      newSch.password || Math.floor(1000 + Math.random() * 9000).toString();
+      newSch.password || Math.floor(100000 + Math.random() * 900000).toString();
+    const isActive = newSch.isActive !== false;
     const created: School = {
       ...newSch,
       password,
+      isActive,
       id: `school_${Date.now()}`,
       createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
     };
     setSchools((prev) => [...prev, created]);
+    setDirectorySchools((prev) => [
+      ...prev.filter((d) => d.id !== created.id),
+      {
+        id: created.id,
+        code: created.code,
+        name: created.name,
+        stage: created.stage,
+        type: created.type,
+        isPublic: true,
+        updatedAt: created.updatedAt,
+      },
+    ]);
+    if (firebaseUser && isAdminVerified) {
+      runSyncTask(() => syncAddSchool(created, password, isActive));
+    }
   };
 
-  const handleUpdateSchool = (id: string, updates: Partial<School>) => {
-    setSchools((prev) => prev.map((s) => (s.id === id ? { ...s, ...updates } : s)));
+  const handleUpdateSchool = (
+    id: string,
+    updates: Partial<School>,
+    asAdmin = portalMode === 'admin_dashboard'
+  ) => {
+    const currentSchool = schools.find((s) => s.id === id);
+    setSchools((prev) =>
+      prev.map((s) =>
+        s.id === id ? { ...s, ...updates, updatedAt: new Date().toISOString() } : s
+      )
+    );
+    if (asAdmin && currentSchool) {
+      setDirectorySchools((prev) =>
+        prev.map((d) =>
+          d.id === id
+            ? {
+                ...d,
+                name: updates.name ?? d.name,
+                code: updates.code ?? d.code,
+                stage: updates.stage ?? d.stage,
+                type: updates.type ?? d.type,
+              }
+            : d
+        )
+      );
+    }
+    if (firebaseUser) {
+      runSyncTask(() =>
+        syncUpdateSchool(id, updates, {
+          isAdmin: asAdmin && isAdminVerified,
+          currentSchool,
+          newPassword: updates.password,
+          isActive: updates.isActive,
+        })
+      );
+    }
   };
 
   const handleDeleteSchool = (id: string) => {
+    const teacherIds = teachers.filter((t) => t.schoolId === id).map((t) => t.id);
+    const staffIds = schoolStaff.filter((s) => s.schoolId === id).map((s) => s.id);
+    const leadershipIds = leadership.filter((l) => l.schoolId === id).map((l) => l.id);
+
     setSchools((prev) => prev.filter((s) => s.id !== id));
+    setDirectorySchools((prev) => prev.filter((d) => d.id !== id));
     setTeachers((prev) => prev.filter((t) => t.schoolId !== id));
     setLeadership((prev) => prev.filter((l) => l.schoolId !== id));
     setSchoolStaff((prev) => prev.filter((s) => s.schoolId !== id));
+
+    if (firebaseUser && isAdminVerified) {
+      runSyncTask(() => syncDeleteSchool(id, { teacherIds, staffIds, leadershipIds }));
+    }
   };
 
   const handleAddTeacher = (newTeacher: Omit<Teacher, 'id' | 'updatedAt'>) => {
@@ -170,69 +957,170 @@ export default function App() {
       updatedAt: new Date().toISOString(),
     };
     setTeachers((prev) => [...prev, created]);
+    if (firebaseUser) {
+      runSyncTask(() => syncUpsertTeacher(created));
+    }
   };
 
   const handleUpdateTeacher = (id: string, updates: Partial<Teacher>) => {
+    let nextTeacher: Teacher | null = null;
     setTeachers((prev) =>
-      prev.map((t) =>
-        t.id === id ? { ...t, ...updates, updatedAt: new Date().toISOString() } : t
-      )
+      prev.map((t) => {
+        if (t.id === id) {
+          nextTeacher = { ...t, ...updates, updatedAt: new Date().toISOString() };
+          return nextTeacher;
+        }
+        return t;
+      })
     );
+    if (firebaseUser && nextTeacher) {
+      const target = nextTeacher;
+      runSyncTask(() => syncUpsertTeacher(target));
+    }
   };
 
   const handleDeleteTeacher = (id: string) => {
     setTeachers((prev) => prev.filter((t) => t.id !== id));
+    if (firebaseUser) {
+      runSyncTask(() => syncDeleteTeacher(id));
+    }
   };
 
   const handleClearAllTeachers = () => {
+    const ids = teachers.map((t) => t.id);
     setTeachers([]);
+    if (firebaseUser && isAdminVerified && ids.length > 0) {
+      runSyncTask(() => syncClearAllTeachers(ids));
+    }
   };
 
   const handleImportTeachers = (newTeachers: Omit<Teacher, 'id' | 'updatedAt'>[]) => {
-    const created = newTeachers.map((t, idx) => ({
+    const created: Teacher[] = newTeachers.map((t, idx) => ({
       ...t,
       id: `teacher_${Date.now()}_${idx}`,
       updatedAt: new Date().toISOString(),
     }));
     setTeachers((prev) => [...prev, ...created]);
+    if (firebaseUser && isAdminVerified && created.length > 0) {
+      runSyncTask(() => syncBatchImportTeachers(created));
+    }
   };
 
   const handleAddLeadership = (newMember: Omit<LeadershipMember, 'id'>) => {
-    setLeadership((prev) => [
-      ...prev,
-      { ...newMember, id: `lead_${Date.now()}_${Math.random().toString(36).slice(2, 5)}` },
-    ]);
+    const created: LeadershipMember = {
+      ...newMember,
+      id: `lead_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      updatedAt: new Date().toISOString(),
+    };
+    setLeadership((prev) => [...prev, created]);
+    if (firebaseUser) {
+      runSyncTask(() => syncUpsertLeadership(created));
+    }
   };
 
   const handleUpdateLeadership = (id: string, updates: Partial<LeadershipMember>) => {
-    setLeadership((prev) => prev.map((l) => (l.id === id ? { ...l, ...updates } : l)));
+    let nextMember: LeadershipMember | null = null;
+    setLeadership((prev) =>
+      prev.map((l) => {
+        if (l.id === id) {
+          nextMember = { ...l, ...updates, updatedAt: new Date().toISOString() };
+          return nextMember;
+        }
+        return l;
+      })
+    );
+    if (firebaseUser && nextMember) {
+      const target = nextMember;
+      runSyncTask(() => syncUpsertLeadership(target));
+    }
   };
 
   const handleDeleteLeadership = (id: string) => {
     setLeadership((prev) => prev.filter((l) => l.id !== id));
+    if (firebaseUser) {
+      runSyncTask(() => syncDeleteLeadership(id));
+    }
   };
 
   const handleAddSchoolStaff = (newStaff: Omit<SchoolStaffMember, 'id' | 'updatedAt'>) => {
-    setSchoolStaff((prev) => [
-      ...prev,
-      {
-        ...newStaff,
-        id: `staff_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-        updatedAt: new Date().toISOString(),
-      },
-    ]);
+    const created: SchoolStaffMember = {
+      ...newStaff,
+      id: `staff_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      updatedAt: new Date().toISOString(),
+    };
+    setSchoolStaff((prev) => [...prev, created]);
+    if (firebaseUser) {
+      runSyncTask(() => syncUpsertStaff(created));
+    }
   };
 
   const handleUpdateSchoolStaff = (updated: SchoolStaffMember) => {
-    setSchoolStaff((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+    const stamped: SchoolStaffMember = { ...updated, updatedAt: new Date().toISOString() };
+    setSchoolStaff((prev) => prev.map((s) => (s.id === stamped.id ? stamped : s)));
+    if (firebaseUser) {
+      runSyncTask(() => syncUpsertStaff(stamped));
+    }
   };
 
   const handleDeleteSchoolStaff = (id: string) => {
     setSchoolStaff((prev) => prev.filter((s) => s.id !== id));
+    if (firebaseUser) {
+      runSyncTask(() => syncDeleteStaff(id));
+    }
+  };
+
+  const handleUpdateStageSubjects = (nextSubjects: StageSubjectConfig) => {
+    setStageSubjects(nextSubjects);
+    if (firebaseUser && isAdminVerified) {
+      runSyncTask(() => syncSaveGlobalSettings(nextSubjects, defaultQuotas));
+    }
+  };
+
+  const handleUpdateDefaultQuotas = (nextQuotas: DefaultQuotasConfig) => {
+    setDefaultQuotas(nextQuotas);
+    if (firebaseUser && isAdminVerified) {
+      runSyncTask(() => syncSaveGlobalSettings(stageSubjects, nextQuotas));
+    }
+  };
+
+  const handleUpdateAdminPassword = (newPass: string) => {
+    setAdminPasswordValue(newPass);
+    localStorage.setItem('tansik_admin_password', newPass);
+    if (firebaseUser && isAdminVerified) {
+      runSyncTask(() => syncUpdateAdminPassword(newPass));
+    }
+  };
+
+  const handleSaveInstruction = (
+    item: Omit<Instruction, 'createdAt' | 'updatedAt'>,
+    isNew: boolean
+  ) => {
+    const now = new Date().toISOString();
+    setInstructions((prev) => {
+      if (isNew) {
+        return [{ ...item, createdAt: now, updatedAt: now }, ...prev];
+      }
+      return prev.map((inst) =>
+        inst.id === item.id ? { ...inst, ...item, updatedAt: now } : inst
+      );
+    });
+    if (firebaseUser && isAdminVerified) {
+      runSyncTask(() => syncUpsertInstruction(item, isNew));
+    }
+  };
+
+  const handleDeleteInstruction = (id: string) => {
+    setInstructions((prev) => prev.filter((inst) => inst.id !== id));
+    if (firebaseUser && isAdminVerified) {
+      runSyncTask(() => syncDeleteInstruction(id));
+    }
   };
 
   const handleSaveCustomReport = (schoolId: string, report: any) => {
     setCustomReports((prev) => ({ ...prev, [schoolId]: report }));
+    if (firebaseUser && isAdminVerified) {
+      runSyncTask(() => syncSaveCustomReport(schoolId, report));
+    }
   };
 
   const handleResetCustomReport = (schoolId: string) => {
@@ -241,15 +1129,40 @@ export default function App() {
       delete next[schoolId];
       return next;
     });
+    if (firebaseUser && isAdminVerified) {
+      runSyncTask(() => syncDeleteCustomReport(schoolId));
+    }
   };
 
   const handleRestoreData = (data: any) => {
-    if (data.schools) setSchools(data.schools);
-    if (data.teachers) setTeachers(data.teachers);
-    if (data.stageSubjects) setStageSubjects(data.stageSubjects);
-    if (data.leadership) setLeadership(data.leadership);
-    if (data.schoolStaff) setSchoolStaff(data.schoolStaff);
-    if (data.customReports) setCustomReports(data.customReports);
+    const nextSchools: School[] = data.schools || schools;
+    const nextTeachers: Teacher[] = data.teachers || teachers;
+    const nextSubjects: StageSubjectConfig = data.stageSubjects || stageSubjects;
+    const nextLeadership: LeadershipMember[] = data.leadership || leadership;
+    const nextStaff: SchoolStaffMember[] = data.schoolStaff || schoolStaff;
+    const nextCustomReports = data.customReports || customReports;
+
+    setSchools(nextSchools);
+    setTeachers(nextTeachers);
+    setStageSubjects(nextSubjects);
+    setLeadership(nextLeadership);
+    setSchoolStaff(nextStaff);
+    setCustomReports(nextCustomReports);
+
+    if (firebaseUser && isAdminVerified) {
+      runSyncTask(async () => {
+        await seedInitialDataIfNeeded({
+          schools: nextSchools,
+          teachers: nextTeachers,
+          leadership: nextLeadership,
+          schoolStaff: nextStaff,
+          stageSubjects: nextSubjects,
+          defaultQuotas,
+          adminPassword: adminPasswordValue,
+          force: true,
+        });
+      });
+    }
   };
 
   const handleRestoreSchoolData = (
@@ -259,10 +1172,28 @@ export default function App() {
     newLeadership: LeadershipMember[],
     newSchoolStaff: SchoolStaffMember[]
   ) => {
+    const existingTeacherIds = teachers.filter((t) => t.schoolId === schoolId).map((t) => t.id);
+    const existingLeadershipIds = leadership.filter((l) => l.schoolId === schoolId).map((l) => l.id);
+    const existingStaffIds = schoolStaff.filter((s) => s.schoolId === schoolId).map((s) => s.id);
+
     setSchools((prev) => prev.map((s) => (s.id === schoolId ? updatedSchool : s)));
     setTeachers((prev) => [...prev.filter((t) => t.schoolId !== schoolId), ...newTeachers]);
     setLeadership((prev) => [...prev.filter((l) => l.schoolId !== schoolId), ...newLeadership]);
     setSchoolStaff((prev) => [...prev.filter((s) => s.schoolId !== schoolId), ...newSchoolStaff]);
+
+    if (firebaseUser) {
+      runSyncTask(() =>
+        syncRestoreSchoolBackup({
+          school: updatedSchool,
+          teachers: newTeachers,
+          leadership: newLeadership,
+          schoolStaff: newSchoolStaff,
+          existingTeacherIds,
+          existingLeadershipIds,
+          existingStaffIds,
+        })
+      );
+    }
   };
 
   const handleResetDefaults = () => {
@@ -278,6 +1209,146 @@ export default function App() {
     setLeadership(INITIAL_LEADERSHIP);
     setSchoolStaff(INITIAL_SCHOOL_STAFF);
     setCustomReports({});
+
+    if (firebaseUser && isAdminVerified) {
+      runSyncTask(async () => {
+        await seedInitialDataIfNeeded({
+          schools: INITIAL_SCHOOLS,
+          teachers: INITIAL_TEACHERS,
+          leadership: INITIAL_LEADERSHIP,
+          schoolStaff: INITIAL_SCHOOL_STAFF,
+          stageSubjects: INITIAL_SUBJECTS,
+          defaultQuotas: DEFAULT_QUOTAS_FALLBACK,
+          adminPassword: adminPasswordValue,
+          force: true,
+        });
+      });
+    }
+  };
+
+  const handleSwitchGoogleAccount = async () => {
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      setFirebaseUser(cred.user);
+      const adminOk = await isFirebaseAdminUser(cred.user);
+      setIsAdminVerified(adminOk);
+    } catch {
+      // User closed popup
+    }
+  };
+
+  const handleAdminLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdminLoginError('');
+    setIsAdminLoggingIn(true);
+
+    try {
+      if (!navigator.onLine) {
+        const localPass = localStorage.getItem('tansik_admin_password') || 'admin123';
+        if (adminLoginPass === localPass) {
+          setPortalMode('admin_dashboard');
+          setSyncStatus('offline');
+        } else {
+          setAdminLoginError('الرمز السري غير صحيح! يرجى إدخال الرقم الصحيح.');
+        }
+        return;
+      }
+
+      let activeUser = auth.currentUser;
+      if (!activeUser) {
+        const cred = await signInWithPopup(auth, googleProvider);
+        activeUser = cred.user;
+        setFirebaseUser(activeUser);
+      }
+
+      const adminOk = await isFirebaseAdminUser(activeUser);
+      if (!adminOk) {
+        setAdminLoginError(
+          `حساب جوجل الحالي (${activeUser.email || 'غير معروف'}) غير مصرح له بإدارة التنسيق. يرجى اختيار حساب الإدارة (${ADMIN_PRIMARY_EMAIL}).`
+        );
+        return;
+      }
+
+      setIsAdminVerified(true);
+      await ensureAdminDoc(activeUser);
+
+      const remotePass = await fetchAdminSecurityPassword();
+      const expectedPass = remotePass || localStorage.getItem('tansik_admin_password') || 'admin123';
+
+      if (adminLoginPass !== expectedPass) {
+        setAdminLoginError('الرمز السري غير صحيح! يرجى إدخال الرقم الصحيح.');
+        return;
+      }
+
+      setAdminPasswordValue(expectedPass);
+      localStorage.setItem('tansik_admin_password', expectedPass);
+
+      await seedInitialDataIfNeeded({
+        schools: schoolsForAdmin,
+        teachers,
+        leadership,
+        schoolStaff,
+        stageSubjects,
+        defaultQuotas,
+        adminPassword: expectedPass,
+      });
+
+      setPortalMode('admin_dashboard');
+      markSynced();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.toLowerCase().includes('popup')) {
+        setAdminLoginError('تم إلغاء نافذة تسجيل الدخول بحساب جوجل. يرجى المحاولة مرة أخرى.');
+      } else {
+        setAdminLoginError('تعذر إتمام التحقق السحابي. تأكد من الاتصال بالإنترنت وحساب الإدارة.');
+      }
+    } finally {
+      setIsAdminLoggingIn(false);
+    }
+  };
+
+  const handleAuthenticatePrincipal = async (
+    schoolId: string,
+    password: string
+  ): Promise<{ ok: true } | { ok: false; reason: string }> => {
+    principalPassRef.current = password;
+
+    if (!navigator.onLine) {
+      const cached = schools.find((s) => s.id === schoolId);
+      if (cached && cached.password && cached.password === password && cached.isActive !== false) {
+        setAuthenticatedSchoolId(schoolId);
+        setRevocationNotice('');
+        setSyncStatus('offline');
+        return { ok: true };
+      }
+      return {
+        ok: false,
+        reason: 'لا يوجد اتصال بالإنترنت حالياً. يرجى الاتصال لتسجيل الدخول ومزامنة المدرسة.',
+      };
+    }
+
+    try {
+      let activeUser = auth.currentUser;
+      if (!activeUser) {
+        const cred = await signInWithPopup(auth, googleProvider);
+        activeUser = cred.user;
+        setFirebaseUser(activeUser);
+      }
+
+      const result = await verifyAndBindPrincipalRole(schoolId, password, activeUser);
+      if (result.ok) {
+        setAuthenticatedSchoolId(schoolId);
+        setRevocationNotice('');
+        markSynced();
+      }
+      return result;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+      if (msg.includes('popup')) {
+        return { ok: false, reason: 'يرجى إتمام اختيار حساب جوجل للتحقق من هوية مدير المدرسة.' };
+      }
+      return { ok: false, reason: 'تعذر التحقق من بيانات المدرسة. يرجى المحاولة مجدداً.' };
+    }
   };
 
   const menuItems = [
@@ -288,6 +1359,7 @@ export default function App() {
     { id: 'schools', label: 'إدارة المدارس', icon: SchoolIcon },
     { id: 'import', label: 'استيراد Excel', icon: UploadCloud },
     { id: 'reports', label: 'التقارير الرسمية', icon: FileBarChart2 },
+    { id: 'instructions', label: 'التعليمات والتوجيهات', icon: Megaphone },
     { id: 'backup', label: 'النسخ الاحتياطي', icon: Database },
     { id: 'settings', label: 'الإعدادات والأمان', icon: Settings },
   ];
@@ -304,6 +1376,14 @@ export default function App() {
             <p className="text-sm text-slate-600">
               النظام المركزي لإدارة وحصر العجز والزيادة للمعلمين والكوادر المدرسية
             </p>
+            <div className="flex justify-center pt-1">
+              <SyncStatusBadge
+                status={syncStatus}
+                lastSyncedAt={lastSyncedAt}
+                isOnline={isOnline}
+                onSyncNow={handleSyncNow}
+              />
+            </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -361,24 +1441,29 @@ export default function App() {
             <p className="text-[11px] text-blue-100 opacity-80">مدير عام التنسيق • إدارة أبو حماد التعليمية</p>
           </div>
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const savedAdminPass = localStorage.getItem('tansik_admin_password') || 'admin123';
-              if (adminLoginPass === savedAdminPass) {
-                setPortalMode('admin_dashboard');
-                setAdminLoginError('');
-              } else {
-                setAdminLoginError('الرمز السري غير صحيح! يرجى إدخال الرقم الصحيح.');
-              }
-            }}
-            className="p-6 space-y-4"
-          >
+          <form onSubmit={handleAdminLoginSubmit} className="p-6 space-y-4">
             {adminLoginError && (
-              <div className="p-3 bg-red-50 border border-red-100 text-red-600 rounded-xl font-bold">
+              <div className="p-3 bg-red-50 border border-red-100 text-red-600 rounded-xl font-bold leading-relaxed">
                 {adminLoginError}
               </div>
             )}
+
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between gap-2">
+              <div className="truncate">
+                <span className="text-[10px] text-slate-500 block">الحساب المتصل:</span>
+                <span className="font-mono font-bold text-slate-800">
+                  {firebaseUser?.email || 'سيتم الربط عبر Google عند الدخول'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleSwitchGoogleAccount}
+                className="px-2.5 py-1.5 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg text-[11px] font-bold text-[#003366] flex items-center gap-1 shrink-0 cursor-pointer"
+              >
+                <RefreshCw size={12} />
+                <span>{firebaseUser ? 'تبديل الحساب' : 'ربط الحساب'}</span>
+              </button>
+            </div>
 
             <div>
               <label className="text-slate-600 block mb-1 font-bold">الرمز السري للإدارة العامة *</label>
@@ -395,9 +1480,11 @@ export default function App() {
             <div className="flex gap-2">
               <button
                 type="submit"
-                className="flex-1 py-2.5 bg-[#003366] hover:bg-blue-950 text-white font-bold rounded-xl transition-all cursor-pointer"
+                disabled={isAdminLoggingIn}
+                className="flex-1 py-2.5 bg-[#003366] hover:bg-blue-950 text-white font-bold rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
               >
-                دخول لوحة التحكم
+                {isAdminLoggingIn && <Loader2 size={15} className="animate-spin" />}
+                <span>{isAdminLoggingIn ? 'جاري التحقق والمزامنة...' : 'دخول لوحة التحكم'}</span>
               </button>
               <button
                 type="button"
@@ -422,12 +1509,22 @@ export default function App() {
     return (
       <SchoolPrincipalPortal
         schools={schools}
+        directorySchools={directorySchools}
         teachers={teachers}
         leadership={leadership}
         schoolStaff={schoolStaff}
         stageSubjects={stageSubjects}
+        defaultQuotas={defaultQuotas}
         customReports={customReports}
-        onUpdateSchool={handleUpdateSchool}
+        instructions={instructions}
+        authenticatedSchoolId={authenticatedSchoolId}
+        revocationNotice={revocationNotice}
+        syncStatus={syncStatus}
+        lastSyncedAt={lastSyncedAt}
+        isOnline={isOnline}
+        onSyncNow={handleSyncNow}
+        onAuthenticatePrincipal={handleAuthenticatePrincipal}
+        onUpdateSchool={(id, updates) => handleUpdateSchool(id, updates, false)}
         onAddTeacher={handleAddTeacher}
         onUpdateTeacher={(t) => handleUpdateTeacher(t.id, t)}
         onDeleteTeacher={handleDeleteTeacher}
@@ -437,7 +1534,15 @@ export default function App() {
         onAddSchoolStaff={handleAddSchoolStaff}
         onUpdateSchoolStaff={handleUpdateSchoolStaff}
         onDeleteSchoolStaff={handleDeleteSchoolStaff}
-        onLogout={() => setPortalMode('selection')}
+        onLogout={() => {
+          principalPassRef.current = '';
+          setAuthenticatedSchoolId(null);
+          setRevocationNotice('');
+          if (auth.currentUser) {
+            clearPrincipalRole(auth.currentUser.uid);
+          }
+          setPortalMode('selection');
+        }}
         onRestoreSchoolData={handleRestoreSchoolData}
       />
     );
@@ -500,12 +1605,28 @@ export default function App() {
       </aside>
 
       {/* Main Content */}
-      <main className="flex-1 p-4 md:p-8 max-w-7xl w-full mx-auto">
+      <main className="flex-1 p-4 md:p-8 max-w-7xl w-full mx-auto space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-2xl px-4 py-3 print:hidden">
+          <div className="text-xs text-slate-600 font-semibold">
+            مرحباً، مدير التنسيق العام —{' '}
+            <span className="font-mono text-[#003366] font-bold">
+              {firebaseUser?.email || ADMIN_PRIMARY_EMAIL}
+            </span>
+          </div>
+          <SyncStatusBadge
+            status={syncStatus}
+            lastSyncedAt={lastSyncedAt}
+            isOnline={isOnline}
+            onSyncNow={handleSyncNow}
+          />
+        </div>
+
         {activeTab === 'dashboard' && (
           <Dashboard
-            schools={schools}
+            schools={schoolsForAdmin}
             teachers={teachers}
             stageSubjects={stageSubjects}
+            defaultQuotas={defaultQuotas}
             customReports={customReports}
             schoolStaff={schoolStaff}
             leadership={leadership}
@@ -515,9 +1636,10 @@ export default function App() {
 
         {activeTab === 'census' && (
           <UnifiedCensusForm
-            schools={schools}
+            schools={schoolsForAdmin}
             teachers={teachers}
             stageSubjects={stageSubjects}
+            defaultQuotas={defaultQuotas}
             customReports={customReports}
             schoolStaff={schoolStaff}
             onSaveCustomReport={handleSaveCustomReport}
@@ -528,8 +1650,9 @@ export default function App() {
         {activeTab === 'teachers' && (
           <TeachersManager
             teachers={teachers}
-            schools={schools}
+            schools={schoolsForAdmin}
             schoolStaff={schoolStaff}
+            defaultQuotas={defaultQuotas}
             onAddTeacher={handleAddTeacher}
             onUpdateTeacher={handleUpdateTeacher}
             onDeleteTeacher={handleDeleteTeacher}
@@ -540,7 +1663,7 @@ export default function App() {
         {activeTab === 'leadership' && (
           <LeadershipManager
             leadership={leadership}
-            schools={schools}
+            schools={schoolsForAdmin}
             onAddLeadership={handleAddLeadership}
             onUpdateLeadership={handleUpdateLeadership}
             onDeleteLeadership={handleDeleteLeadership}
@@ -549,30 +1672,39 @@ export default function App() {
 
         {activeTab === 'schools' && (
           <SchoolsManager
-            schools={schools}
+            schools={schoolsForAdmin}
             onAddSchool={handleAddSchool}
-            onUpdateSchool={handleUpdateSchool}
+            onUpdateSchool={(id, upd) => handleUpdateSchool(id, upd, true)}
             onDeleteSchool={handleDeleteSchool}
           />
         )}
 
         {activeTab === 'import' && (
-          <ExcelImporter schools={schools} onImportTeachers={handleImportTeachers} />
+          <ExcelImporter schools={schoolsForAdmin} onImportTeachers={handleImportTeachers} />
         )}
 
         {activeTab === 'reports' && (
           <ReportsView
-            schools={schools}
+            schools={schoolsForAdmin}
             teachers={teachers}
             stageSubjects={stageSubjects}
+            defaultQuotas={defaultQuotas}
             customReports={customReports}
             schoolStaff={schoolStaff}
           />
         )}
 
+        {activeTab === 'instructions' && (
+          <InstructionsManager
+            instructions={instructions}
+            onSaveInstruction={handleSaveInstruction}
+            onDeleteInstruction={handleDeleteInstruction}
+          />
+        )}
+
         {activeTab === 'backup' && (
           <BackupRestore
-            schools={schools}
+            schools={schoolsForAdmin}
             teachers={teachers}
             stageSubjects={stageSubjects}
             leadership={leadership}
@@ -585,11 +1717,16 @@ export default function App() {
 
         {activeTab === 'settings' && (
           <SettingsView
-            schools={schools}
+            schools={schoolsForAdmin}
             stageSubjects={stageSubjects}
-            onUpdateStageSubjects={setStageSubjects}
+            defaultQuotas={defaultQuotas}
+            schoolCredentials={schoolCredentials}
+            adminPasswordValue={adminPasswordValue}
+            onUpdateStageSubjects={handleUpdateStageSubjects}
+            onUpdateDefaultQuotas={handleUpdateDefaultQuotas}
+            onUpdateAdminPassword={handleUpdateAdminPassword}
             onAddSchool={handleAddSchool}
-            onUpdateSchool={handleUpdateSchool}
+            onUpdateSchool={(id, upd) => handleUpdateSchool(id, upd, true)}
             onDeleteSchool={handleDeleteSchool}
           />
         )}

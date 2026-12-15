@@ -15,8 +15,33 @@
 @media print {
   body {
     background: #ffffff !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
   .print\:hidden {
     display: none !important;
+  }
+  .hidden.print\:block {
+    display: block !important;
+  }
+  .hidden.print\:flex {
+    display: flex !important;
+  }
+  .hidden.print\:table-footer-group {
+    display: table-footer-group !important;
+  }
+  table {
+    border-collapse: collapse;
+    width: 100%;
+  }
+  thead {
+    display: table-header-group;
+  }
+  tfoot {
+    display: table-footer-group;
+  }
+  tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }

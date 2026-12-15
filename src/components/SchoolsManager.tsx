@@ -18,6 +18,8 @@ export default function SchoolsManager({
 }: SchoolsManagerProps) {
   const [search, setSearch] = useState('');
   const [stageFilter, setStageFilter] = useState<string>('all');
+  const [typeFilter, setTypeFilter] = useState<string>('all');
+  const [sortBy, setSortBy] = useState<'name' | 'code' | 'stage' | 'classes'>('name');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingSchoolId, setEditingSchoolId] = useState<string | null>(null);
 
@@ -29,6 +31,7 @@ export default function SchoolsManager({
   const [academicYear, setAcademicYear] = useState('2025/2026');
   const [address, setAddress] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const openAddModal = () => {
     setEditingSchoolId(null);
@@ -81,13 +84,24 @@ export default function SchoolsManager({
     setIsModalOpen(false);
   };
 
-  const filtered = schools.filter((s) => {
-    const matchesSearch =
-      s.name.toLowerCase().includes(search.toLowerCase()) ||
-      s.code.includes(search);
-    const matchesStage = stageFilter === 'all' || s.stage === stageFilter;
-    return matchesSearch && matchesStage;
-  });
+  const filtered = schools
+    .filter((s) => {
+      const q = search.trim().toLowerCase();
+      const matchesSearch =
+        !q ||
+        s.name.toLowerCase().includes(q) ||
+        s.code.toLowerCase().includes(q) ||
+        getStageLabel(s.stage).includes(q);
+      const matchesStage = stageFilter === 'all' || s.stage === stageFilter;
+      const matchesType = typeFilter === 'all' || s.type === typeFilter;
+      return matchesSearch && matchesStage && matchesType;
+    })
+    .sort((a, b) => {
+      if (sortBy === 'code') return a.code.localeCompare(b.code);
+      if (sortBy === 'stage') return a.stage.localeCompare(b.stage);
+      if (sortBy === 'classes') return (b.classesCount || 0) - (a.classesCount || 0);
+      return a.name.localeCompare(b.name, 'ar');
+    });
 
   return (
     <div className="space-y-6">
@@ -111,12 +125,12 @@ export default function SchoolsManager({
         </button>
       </div>
 
-      <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col md:flex-row gap-3 text-xs">
-        <div className="relative flex-1">
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+        <div className="relative md:col-span-1">
           <Search size={15} className="absolute right-3 top-2.5 text-slate-400" />
           <input
             type="text"
-            placeholder="بحث باسم المدرسة أو الكود..."
+            placeholder="بحث باسم المدرسة أو الكود أو المرحلة..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="w-full pl-3 pr-9 py-2 bg-slate-50 border border-slate-200 rounded-lg outline-none focus:border-blue-500"
@@ -125,12 +139,32 @@ export default function SchoolsManager({
         <select
           value={stageFilter}
           onChange={(e) => setStageFilter(e.target.value)}
-          className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg outline-none"
+          className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg outline-none font-bold"
         >
           <option value="all">كل المراحل</option>
           {Object.entries(STAGE_MAP).map(([key, label]) => (
             <option key={key} value={key}>{label}</option>
           ))}
+        </select>
+        <select
+          value={typeFilter}
+          onChange={(e) => setTypeFilter(e.target.value)}
+          className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg outline-none font-bold"
+        >
+          <option value="all">كل الأنواع</option>
+          <option value="مشترك">مشترك</option>
+          <option value="بنين">بنين</option>
+          <option value="بنات">بنات</option>
+        </select>
+        <select
+          value={sortBy}
+          onChange={(e) => setSortBy(e.target.value as any)}
+          className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg outline-none font-bold"
+        >
+          <option value="name">فرز حسب: اسم المدرسة</option>
+          <option value="code">فرز حسب: كود المدرسة</option>
+          <option value="stage">فرز حسب: المرحلة</option>
+          <option value="classes">فرز حسب: عدد الفصول</option>
         </select>
       </div>
 
@@ -166,17 +200,33 @@ export default function SchoolsManager({
                       >
                         <Edit2 size={12} />
                       </button>
-                      <button
-                        onClick={() => {
-                          if (confirm(`هل أنت متأكد من حذف ${s.name}؟`)) {
-                            onDeleteSchool(s.id);
-                          }
-                        }}
-                        className="p-1.5 bg-red-50 hover:bg-red-100 text-red-600 rounded border border-red-100 cursor-pointer"
-                        title="حذف"
-                      >
-                        <Trash2 size={12} />
-                      </button>
+                      {confirmDeleteId === s.id ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            onClick={() => {
+                              onDeleteSchool(s.id);
+                              setConfirmDeleteId(null);
+                            }}
+                            className="px-2 py-1 bg-red-600 text-white rounded text-[10px] font-bold cursor-pointer"
+                          >
+                            تأكيد
+                          </button>
+                          <button
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="px-2 py-1 bg-slate-200 text-slate-700 rounded text-[10px] font-bold cursor-pointer"
+                          >
+                            إلغاء
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          onClick={() => setConfirmDeleteId(s.id)}
+                          className="p-1.5 bg-red-50 hover:bg-red-100 text-red-600 rounded border border-red-100 cursor-pointer"
+                          title="حذف"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>

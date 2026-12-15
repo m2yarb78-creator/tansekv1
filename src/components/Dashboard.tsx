@@ -1,10 +1,12 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   School,
   Teacher,
   StageSubjectConfig,
+  DefaultQuotasConfig,
   SchoolStaffMember,
   LeadershipMember,
+  STAGE_MAP,
   getCoreStage,
   getStageLabel,
 } from '../types';
@@ -18,12 +20,15 @@ import {
   Award,
   BookOpen,
   ArrowUpLeft,
+  Search,
+  ArrowUpDown,
 } from 'lucide-react';
 
 interface DashboardProps {
   schools: School[];
   teachers: Teacher[];
   stageSubjects: StageSubjectConfig;
+  defaultQuotas?: DefaultQuotasConfig;
   customReports?: Record<string, any>;
   schoolStaff?: SchoolStaffMember[];
   leadership?: LeadershipMember[];
@@ -34,11 +39,17 @@ export default function Dashboard({
   schools,
   teachers,
   stageSubjects,
+  defaultQuotas,
   customReports = {},
   schoolStaff = [],
   leadership = [],
   onNavigate,
 }: DashboardProps) {
+  const [search, setSearch] = useState('');
+  const [stageFilter, setStageFilter] = useState<string>('all');
+  const [sortField, setSortField] = useState<'name' | 'classes' | 'teachers' | 'deficit' | 'surplus'>('name');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+
   const schoolSummaries = schools.map((school) => {
     const report =
       (customReports && customReports[school.id]) ||
@@ -46,7 +57,8 @@ export default function Dashboard({
         school,
         teachers,
         stageSubjects[school.stage] || stageSubjects[getCoreStage(school.stage)] || [],
-        schoolStaff
+        schoolStaff,
+        defaultQuotas
       );
 
     const deficit = report.subjects.reduce(
@@ -66,6 +78,39 @@ export default function Dashboard({
       teachersCount: schoolTeachersCount,
     };
   });
+
+  const filteredSummaries = schoolSummaries
+    .filter((item) => {
+      const q = search.trim().toLowerCase();
+      const matchesSearch =
+        !q ||
+        item.school.name.toLowerCase().includes(q) ||
+        item.school.code.toLowerCase().includes(q) ||
+        getStageLabel(item.school.stage).includes(q);
+      const matchesStage =
+        stageFilter === 'all' ||
+        item.school.stage === stageFilter ||
+        getCoreStage(item.school.stage) === stageFilter;
+      return matchesSearch && matchesStage;
+    })
+    .sort((a, b) => {
+      let cmp = 0;
+      if (sortField === 'classes') cmp = (a.school.classesCount || 0) - (b.school.classesCount || 0);
+      else if (sortField === 'teachers') cmp = a.teachersCount - b.teachersCount;
+      else if (sortField === 'deficit') cmp = a.deficit - b.deficit;
+      else if (sortField === 'surplus') cmp = a.surplus - b.surplus;
+      else cmp = a.school.name.localeCompare(b.school.name, 'ar');
+      return sortDir === 'asc' ? cmp : -cmp;
+    });
+
+  const toggleSort = (field: 'name' | 'classes' | 'teachers' | 'deficit' | 'surplus') => {
+    if (sortField === field) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortField(field);
+      setSortDir(field === 'name' ? 'asc' : 'desc');
+    }
+  };
 
   const totalClasses = schools.reduce((sum, s) => sum + (s.classesCount || 0), 0);
   const totalDeficit = schoolSummaries.reduce((sum, r) => sum + r.deficit, 0);
@@ -198,7 +243,7 @@ export default function Dashboard({
         </div>
 
         <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
             <h3 className="font-extrabold text-slate-800 text-sm">موقف العجز والزيادة بالمدارس</h3>
             {onNavigate && (
               <button
@@ -209,20 +254,54 @@ export default function Dashboard({
               </button>
             )}
           </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+            <div className="relative">
+              <Search size={14} className="absolute right-3 top-2.5 text-slate-400" />
+              <input
+                type="text"
+                placeholder="بحث باسم المدرسة أو الكود أو المرحلة..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="w-full pl-3 pr-8 py-1.5 bg-slate-50 border border-slate-200 rounded-lg outline-none"
+              />
+            </div>
+            <select
+              value={stageFilter}
+              onChange={(e) => setStageFilter(e.target.value)}
+              className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-bold outline-none"
+            >
+              <option value="all">كل المراحل التعليمية</option>
+              {Object.entries(STAGE_MAP).map(([key, label]) => (
+                <option key={key} value={key}>{label}</option>
+              ))}
+            </select>
+          </div>
+
           <div className="overflow-x-auto">
             <table className="w-full text-right text-xs divide-y divide-slate-100">
               <thead className="bg-slate-50 text-slate-600 font-bold">
                 <tr>
-                  <th className="p-2.5">المدرسة</th>
+                  <th className="p-2.5 cursor-pointer" onClick={() => toggleSort('name')}>
+                    <span className="inline-flex items-center gap-1">المدرسة <ArrowUpDown size={11} /></span>
+                  </th>
                   <th className="p-2.5 text-center">المرحلة</th>
-                  <th className="p-2.5 text-center">الفصول</th>
-                  <th className="p-2.5 text-center">المعلمون</th>
-                  <th className="p-2.5 text-center">العجز</th>
-                  <th className="p-2.5 text-center">الزيادة</th>
+                  <th className="p-2.5 text-center cursor-pointer" onClick={() => toggleSort('classes')}>
+                    <span className="inline-flex items-center gap-1">الفصول <ArrowUpDown size={11} /></span>
+                  </th>
+                  <th className="p-2.5 text-center cursor-pointer" onClick={() => toggleSort('teachers')}>
+                    <span className="inline-flex items-center gap-1">المعلمون <ArrowUpDown size={11} /></span>
+                  </th>
+                  <th className="p-2.5 text-center cursor-pointer" onClick={() => toggleSort('deficit')}>
+                    <span className="inline-flex items-center gap-1">العجز <ArrowUpDown size={11} /></span>
+                  </th>
+                  <th className="p-2.5 text-center cursor-pointer" onClick={() => toggleSort('surplus')}>
+                    <span className="inline-flex items-center gap-1">الزيادة <ArrowUpDown size={11} /></span>
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {schoolSummaries.map(({ school, deficit, surplus, teachersCount }) => (
+                {filteredSummaries.map(({ school, deficit, surplus, teachersCount }) => (
                   <tr key={school.id} className="hover:bg-slate-50/70">
                     <td className="p-2.5 font-bold text-slate-800">{school.name}</td>
                     <td className="p-2.5 text-center text-slate-600">{getStageLabel(school.stage)}</td>
@@ -232,10 +311,10 @@ export default function Dashboard({
                     <td className="p-2.5 text-center font-mono font-bold text-emerald-600">{surplus}</td>
                   </tr>
                 ))}
-                {schoolSummaries.length === 0 && (
+                {filteredSummaries.length === 0 && (
                   <tr>
                     <td colSpan={6} className="p-6 text-center text-slate-400">
-                      لا توجد مدارس مسجلة حالياً.
+                      لا توجد مدارس مطابقة للبحث.
                     </td>
                   </tr>
                 )}

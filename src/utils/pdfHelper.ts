@@ -1,7 +1,13 @@
 import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 
-export async function exportElementToPDF(elementId: string, filename: string): Promise<void> {
+export type PrintOrientation = 'portrait' | 'landscape';
+
+export async function exportElementToPDF(
+  elementId: string,
+  filename: string,
+  orientation: PrintOrientation = 'portrait'
+): Promise<void> {
   const element = document.getElementById(elementId);
   if (!element) {
     throw new Error('لم يتم العثور على عنصر التقرير المطلوب طباعته');
@@ -16,7 +22,7 @@ export async function exportElementToPDF(elementId: string, filename: string): P
 
   const imgData = canvas.toDataURL('image/png');
   const pdf = new jsPDF({
-    orientation: 'portrait',
+    orientation,
     unit: 'mm',
     format: 'a4',
   });
@@ -40,4 +46,16 @@ export async function exportElementToPDF(elementId: string, filename: string): P
   }
 
   pdf.save(`${filename}.pdf`);
+}
+
+export function triggerPrintWithOrientation(orientation: PrintOrientation = 'portrait'): void {
+  const styleId = 'dynamic-print-page-orientation';
+  let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
+  if (!styleEl) {
+    styleEl = document.createElement('style');
+    styleEl.id = styleId;
+    document.head.appendChild(styleEl);
+  }
+  styleEl.textContent = `@media print { @page { size: A4 ${orientation}; margin: 10mm; } }`;
+  window.print();
 }

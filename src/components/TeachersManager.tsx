@@ -1,9 +1,23 @@
 import React, { useState } from 'react';
-import { Teacher, School, SchoolStaffMember, StaffRoleType, getCoreStage, getStageLabel } from '../types';
+import {
+  Teacher,
+  School,
+  SchoolStaffMember,
+  StaffRoleType,
+  DefaultQuotasConfig,
+  STAGE_MAP,
+  getCoreStage,
+  getStageLabel,
+} from '../types';
+import {
+  exportElementToPDF,
+  triggerPrintWithOrientation,
+  PrintOrientation,
+} from '../utils/pdfHelper';
 import { 
   Plus, Edit2, Trash2, Search, AlertCircle, Sparkles, 
   Building2, BookOpen, ShieldCheck, UserCheck, Briefcase, 
-  Users, Layers, Landmark
+  Users, Layers, Landmark, Printer, Download
 } from 'lucide-react';
 import { motion } from 'motion/react';
 
@@ -11,6 +25,7 @@ interface TeachersManagerProps {
   teachers: Teacher[];
   schools: School[];
   schoolStaff?: SchoolStaffMember[];
+  defaultQuotas?: DefaultQuotasConfig;
   onAddTeacher: (teacher: Omit<Teacher, 'id' | 'updatedAt'>) => void;
   onUpdateTeacher: (id: string, teacher: Partial<Teacher>) => void;
   onDeleteTeacher: (id: string) => void;
@@ -23,6 +38,7 @@ export default function TeachersManager({
   teachers,
   schools,
   schoolStaff = [],
+  defaultQuotas,
   onAddTeacher,
   onUpdateTeacher,
   onDeleteTeacher,
@@ -33,6 +49,8 @@ export default function TeachersManager({
   const [selectedStage, setSelectedStage] = useState<string>('all');
   const [selectedSchool, setSelectedSchool] = useState<string>('all');
   const [selectedRoleFilter, setSelectedRoleFilter] = useState<string>('all');
+  const [sortBy, setSortBy] = useState<'name' | 'school' | 'role' | 'code'>('name');
+  const [printOrientation, setPrintOrientation] = useState<PrintOrientation>('landscape');
   const [activeRoleTab, setActiveRoleTab] = useState<StaffRoleType>('معلم');
   const [expandedSchools, setExpandedSchools] = useState<Record<string, boolean>>({});
   const [isFormOpen, setIsFormOpen] = useState<boolean>(false);
@@ -73,12 +91,13 @@ export default function TeachersManager({
     let defaultQuota = 20;
     if (firstSchool) {
       const firstSchoolStageStr = firstSchool.stage as string;
-      if (firstSchoolStageStr === 'primary') defaultQuota = Number(localStorage.getItem('default_quota_primary') || '20');
-      else if (firstSchoolStageStr === 'preparatory') defaultQuota = Number(localStorage.getItem('default_quota_preparatory') || '18');
-      else if (firstSchoolStageStr === 'secondary' || firstSchoolStageStr === 'secondary_general') defaultQuota = Number(localStorage.getItem('default_quota_secondary') || '18');
-      else if (firstSchoolStageStr === 'basic_education') defaultQuota = Number(localStorage.getItem('default_quota_basic_education') || '18');
-      else if (firstSchoolStageStr === 'secondary_technical') defaultQuota = Number(localStorage.getItem('default_quota_secondary_technical') || '18');
-      else if (firstSchoolStageStr === 'languages') defaultQuota = Number(localStorage.getItem('default_quota_languages') || '20');
+      const core = getCoreStage(firstSchool.stage);
+      defaultQuota = Number(
+        defaultQuotas?.[firstSchoolStageStr] ??
+          defaultQuotas?.[core] ??
+          localStorage.getItem(`default_quota_${firstSchoolStageStr}`) ??
+          (core === 'primary' ? 20 : 18)
+      );
     }
     setLegalQuota(defaultQuota);
     setActualHours(defaultQuota);
@@ -93,14 +112,14 @@ export default function TeachersManager({
     if (!editingId) {
       const sch = schools.find(s => s.id === schId);
       if (sch) {
-        let defaultQuota = 20;
         const schStageStr = sch.stage as string;
-        if (schStageStr === 'primary') defaultQuota = Number(localStorage.getItem('default_quota_primary') || '20');
-        else if (schStageStr === 'preparatory') defaultQuota = Number(localStorage.getItem('default_quota_preparatory') || '18');
-        else if (schStageStr === 'secondary' || schStageStr === 'secondary_general') defaultQuota = Number(localStorage.getItem('default_quota_secondary') || '18');
-        else if (schStageStr === 'basic_education') defaultQuota = Number(localStorage.getItem('default_quota_basic_education') || '18');
-        else if (schStageStr === 'secondary_technical') defaultQuota = Number(localStorage.getItem('default_quota_secondary_technical') || '18');
-        else if (schStageStr === 'languages') defaultQuota = Number(localStorage.getItem('default_quota_languages') || '20');
+        const core = getCoreStage(sch.stage);
+        const defaultQuota = Number(
+          defaultQuotas?.[schStageStr] ??
+            defaultQuotas?.[core] ??
+            localStorage.getItem(`default_quota_${schStageStr}`) ??
+            (core === 'primary' ? 20 : 18)
+        );
         setLegalQuota(defaultQuota);
         setActualHours(defaultQuota);
       }
@@ -245,18 +264,34 @@ export default function TeachersManager({
       }
 
       const schoolObj = schools.find(s => s.id === emp.schoolId);
-      const matchesStage = selectedStage === 'all' || (schoolObj && getCoreStage(schoolObj.stage) === selectedStage);
+      const matchesStage =
+        selectedStage === 'all' ||
+        (schoolObj && (schoolObj.stage === selectedStage || getCoreStage(schoolObj.stage) === selectedStage));
 
       return matchesSearch && matchesSchool && matchesRole && matchesStage;
+    }).sort((a, b) => {
+      if (sortBy === 'school') return a.schoolName.localeCompare(b.schoolName, 'ar');
+      if (sortBy === 'role') return a.role.localeCompare(b.role, 'ar');
+      if (sortBy === 'code') return a.code.localeCompare(b.code);
+      return a.name.localeCompare(b.name, 'ar');
     });
   };
 
   const filteredAllEmployees = getFilteredAllEmployees();
 
   const getSubjectGrouping = () => {
+    const q = search.trim().toLowerCase();
     const map: Record<string, Teacher[]> = {};
     teachers.forEach(t => {
       const sub = t.subject.trim() || 'غير محدد';
+      if (
+        q &&
+        !sub.toLowerCase().includes(q) &&
+        !t.name.toLowerCase().includes(q) &&
+        !t.schoolName.toLowerCase().includes(q)
+      ) {
+        return;
+      }
       if (!map[sub]) map[sub] = [];
       map[sub].push(t);
     });
@@ -265,7 +300,7 @@ export default function TeachersManager({
 
   return (
     <div className="space-y-6" id="teachers-report-portal">
-      <div className="bg-gradient-to-r from-[#003366] to-[#002244] rounded-2xl p-6 text-white shadow-md flex flex-col md:flex-row items-center justify-between gap-4">
+      <div className="bg-gradient-to-r from-[#003366] to-[#002244] rounded-2xl p-6 text-white shadow-md flex flex-col md:flex-row items-center justify-between gap-4 print:hidden">
         <div>
           <span className="bg-amber-400/20 text-amber-300 text-[10px] px-2.5 py-1 rounded-full font-bold uppercase tracking-wider mb-2 inline-block">تقرير المديرية الإحصائي الشامل</span>
           <h2 className="font-extrabold text-xl flex items-center gap-2">
@@ -277,7 +312,23 @@ export default function TeachersManager({
           </p>
         </div>
 
-        <div className="flex gap-2 w-full md:w-auto justify-end">
+        <div className="flex flex-wrap gap-2 w-full md:w-auto justify-end">
+          <button
+            type="button"
+            onClick={() => exportElementToPDF('teachers-report-portal', 'تقرير_العاملين_أبو_حماد', printOrientation)}
+            className="px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 shadow-sm cursor-pointer"
+          >
+            <Download size={14} />
+            PDF
+          </button>
+          <button
+            type="button"
+            onClick={() => triggerPrintWithOrientation(printOrientation)}
+            className="px-3.5 py-2.5 bg-white/15 hover:bg-white/25 text-white text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 shadow-sm cursor-pointer"
+          >
+            <Printer size={14} />
+            طباعة
+          </button>
           <button
             onClick={handleOpenAdd}
             className="px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 shadow-sm cursor-pointer"
@@ -459,8 +510,17 @@ export default function TeachersManager({
 
       {viewMode === 'by_school' && (
         <div className="space-y-4">
-          <div className="bg-white rounded-xl p-4 border border-slate-100 shadow-sm flex flex-col md:flex-row gap-3 items-center justify-between">
-            <span className="text-xs text-slate-500 font-bold">تصفح مدارس الإدارة واكتشف العاملين بها بلمسة واحدة:</span>
+          <div className="bg-white rounded-xl p-4 border border-slate-100 shadow-sm flex flex-col md:flex-row gap-3 items-center justify-between print:hidden">
+            <div className="relative flex-1 w-full">
+              <Search size={14} className="absolute right-3 top-2.5 text-slate-400" />
+              <input
+                type="text"
+                placeholder="بحث باسم المدرسة أو الكود أو اسم معلم/موظف بداخلها..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="w-full pl-3 pr-8 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs outline-none"
+              />
+            </div>
             <div className="flex gap-2">
               <button
                 onClick={() => {
@@ -482,7 +542,23 @@ export default function TeachersManager({
           </div>
 
           <div className="space-y-4">
-            {schools.map(school => {
+            {schools
+              .filter(school => {
+                const q = search.trim().toLowerCase();
+                if (!q) return true;
+                const matchSch =
+                  school.name.toLowerCase().includes(q) ||
+                  school.code.toLowerCase().includes(q) ||
+                  getStageLabel(school.stage).includes(q);
+                const matchT = teachers.some(
+                  t => t.schoolId === school.id && (t.name.toLowerCase().includes(q) || t.subject.toLowerCase().includes(q))
+                );
+                const matchS = schoolStaff.some(
+                  s => s.schoolId === school.id && (s.name.toLowerCase().includes(q) || s.jobTitle.toLowerCase().includes(q))
+                );
+                return matchSch || matchT || matchS;
+              })
+              .map(school => {
               const schoolTeachers = teachers.filter(t => t.schoolId === school.id);
               const schoolStaffMembers = schoolStaff.filter(s => s.schoolId === school.id);
               const schoolTotal = schoolTeachers.length + schoolStaffMembers.length;
@@ -630,10 +706,22 @@ export default function TeachersManager({
             })}
           </div>
 
-          <div className="bg-white rounded-2xl border border-slate-100 p-5 shadow-sm">
-            <h3 className="font-extrabold text-slate-800 text-sm mb-4 border-b border-slate-100 pb-3">
-              كشف كادر {activeRoleTab === 'معلم' ? 'المعلمين المعتمد بالإدارة' : activeRoleTab === 'اخصائي' ? 'الأخصائيين الاجتماعيين والنفسيين والمكتبات' : activeRoleTab === 'مشرف نشاط' ? 'مشرفي الأنشطة والمجالات بجميع المدارس' : activeRoleTab === 'إداري' ? 'الكادر الإداري والكتبة والموظفين' : 'معاوني الخدمة والعمال والحراس'}
-            </h3>
+          <div className="bg-white rounded-2xl border border-slate-100 p-5 shadow-sm space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+              <h3 className="font-extrabold text-slate-800 text-sm">
+                كشف كادر {activeRoleTab === 'معلم' ? 'المعلمين المعتمد بالإدارة' : activeRoleTab === 'اخصائي' ? 'الأخصائيين الاجتماعيين والنفسيين والمكتبات' : activeRoleTab === 'مشرف نشاط' ? 'مشرفي الأنشطة والمجالات بجميع المدارس' : activeRoleTab === 'إداري' ? 'الكادر الإداري والكتبة والموظفين' : 'معاوني الخدمة والعمال والحراس'}
+              </h3>
+              <div className="relative w-full sm:w-72 print:hidden">
+                <Search size={14} className="absolute right-3 top-2.5 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="بحث بالاسم، المدرسة، المادة، أو الكود..."
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  className="w-full pl-3 pr-8 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs outline-none"
+                />
+              </div>
+            </div>
 
             {activeRoleTab === 'معلم' ? (
               <div className="overflow-x-auto text-xs">
@@ -653,7 +741,12 @@ export default function TeachersManager({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {teachers.map(t => (
+                    {teachers
+                      .filter(t => {
+                        const q = search.trim().toLowerCase();
+                        return !q || t.name.toLowerCase().includes(q) || t.schoolName.toLowerCase().includes(q) || t.subject.toLowerCase().includes(q) || t.code.includes(q);
+                      })
+                      .map(t => (
                       <tr key={t.id} className="hover:bg-slate-50/50">
                         <td className="p-3 font-bold text-slate-800">{t.name}</td>
                         <td className="p-3 text-slate-600 font-semibold">{t.schoolName}</td>
@@ -716,6 +809,14 @@ export default function TeachersManager({
                   <tbody className="divide-y divide-slate-100">
                     {schoolStaff
                       .filter(s => {
+                        const q = search.trim().toLowerCase();
+                        const matchSearch =
+                          !q ||
+                          s.name.toLowerCase().includes(q) ||
+                          s.schoolName.toLowerCase().includes(q) ||
+                          s.jobTitle.toLowerCase().includes(q) ||
+                          (s.code || '').includes(q);
+                        if (!matchSearch) return false;
                         if (s.roleType === activeRoleTab) return true;
                         if (s.roleType === 'مشرف نشاط وإداري') {
                           const derivedRole = s.jobTitle.includes('مشرف') ? 'مشرف نشاط' : 'إداري';
@@ -823,12 +924,12 @@ export default function TeachersManager({
 
       {viewMode === 'all_workers' && (
         <div className="space-y-4">
-          <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-sm grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+          <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-sm grid grid-cols-1 md:grid-cols-6 gap-3 text-xs print:hidden">
             <div className="relative col-span-1 md:col-span-2">
               <Search className="absolute right-3 top-2.5 text-slate-400" size={16} />
               <input
                 type="text"
-                placeholder="بحث سريع بالاسم، الرقم القومي، الكود المالي، التخصص، أو الوظيفة..."
+                placeholder="بحث سريع بالاسم، المدرسة، المادة، الرقم القومي، الكود..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 className="w-full pl-3 pr-9 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 outline-none text-slate-700"
@@ -839,7 +940,7 @@ export default function TeachersManager({
               <select
                 value={selectedSchool}
                 onChange={(e) => setSelectedSchool(e.target.value)}
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 focus:ring-1 focus:ring-blue-500 outline-none"
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 focus:ring-1 focus:ring-blue-500 outline-none font-bold"
               >
                 <option value="all">كل المدارس بالإدارة</option>
                 {schools.map(sch => (
@@ -850,9 +951,22 @@ export default function TeachersManager({
 
             <div>
               <select
+                value={selectedStage}
+                onChange={(e) => setSelectedStage(e.target.value)}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 focus:ring-1 focus:ring-blue-500 outline-none font-bold"
+              >
+                <option value="all">كل المراحل</option>
+                {Object.entries(STAGE_MAP).map(([key, label]) => (
+                  <option key={key} value={key}>{label}</option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <select
                 value={selectedRoleFilter}
                 onChange={(e) => setSelectedRoleFilter(e.target.value)}
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 focus:ring-1 focus:ring-blue-500 outline-none"
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 focus:ring-1 focus:ring-blue-500 outline-none font-bold"
               >
                 <option value="all">كل الوظائف والكادر</option>
                 <option value="معلم">معلمين</option>
@@ -860,6 +974,19 @@ export default function TeachersManager({
                 <option value="مشرف نشاط">مشرفي أنشطة</option>
                 <option value="إداري">إداريين وكتبة</option>
                 <option value="عامل">عمال خدمات ومعاونين</option>
+              </select>
+            </div>
+
+            <div>
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as any)}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 focus:ring-1 focus:ring-blue-500 outline-none font-bold"
+              >
+                <option value="name">فرز: الاسم</option>
+                <option value="school">فرز: المدرسة</option>
+                <option value="role">فرز: الوظيفة</option>
+                <option value="code">فرز: الكود</option>
               </select>
             </div>
           </div>

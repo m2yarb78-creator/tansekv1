@@ -1,13 +1,17 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   School,
+  SchoolDirectoryEntry,
   Teacher,
   LeadershipMember,
   SchoolStaffMember,
   StaffRoleType,
+  StageSubjectConfig,
+  DefaultQuotasConfig,
+  Instruction,
+  SyncStatus,
   getStageLabel,
   getCoreStage,
-  StageSubjectConfig,
 } from '../types';
 import {
   School as SchoolIcon,
@@ -31,18 +35,39 @@ import {
   Upload,
   Database,
   ShieldAlert,
+  Megaphone,
+  ArrowUpDown,
+  Lock,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { generateSchoolReport } from '../utils/initialData';
-import { exportElementToPDF } from '../utils/pdfHelper';
+import {
+  exportElementToPDF,
+  triggerPrintWithOrientation,
+  PrintOrientation,
+} from '../utils/pdfHelper';
+import SyncStatusBadge from './SyncStatusBadge';
 
 interface SchoolPrincipalPortalProps {
   schools: School[];
+  directorySchools?: SchoolDirectoryEntry[];
   teachers: Teacher[];
   leadership: LeadershipMember[];
   schoolStaff: SchoolStaffMember[];
   stageSubjects?: StageSubjectConfig;
+  defaultQuotas?: DefaultQuotasConfig;
   customReports?: Record<string, any>;
+  instructions?: Instruction[];
+  authenticatedSchoolId?: string | null;
+  revocationNotice?: string;
+  syncStatus?: SyncStatus;
+  lastSyncedAt?: string | null;
+  isOnline?: boolean;
+  onSyncNow?: () => void;
+  onAuthenticatePrincipal?: (
+    schoolId: string,
+    password: string
+  ) => Promise<{ ok: true } | { ok: false; reason: string }>;
   onUpdateSchool: (id: string, school: Partial<School>) => void;
   onAddTeacher: (teacher: Omit<Teacher, 'id' | 'updatedAt'>) => void;
   onUpdateTeacher: (teacher: Teacher) => void;
@@ -65,11 +90,21 @@ interface SchoolPrincipalPortalProps {
 
 export default function SchoolPrincipalPortal({
   schools,
+  directorySchools,
   teachers,
   leadership,
   schoolStaff,
   stageSubjects = {} as StageSubjectConfig,
+  defaultQuotas,
   customReports = {},
+  instructions = [],
+  authenticatedSchoolId = null,
+  revocationNotice = '',
+  syncStatus = 'synced',
+  lastSyncedAt = null,
+  isOnline = true,
+  onSyncNow,
+  onAuthenticatePrincipal,
   onUpdateSchool,
   onAddTeacher,
   onUpdateTeacher,
@@ -85,20 +120,44 @@ export default function SchoolPrincipalPortal({
 }: SchoolPrincipalPortalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const selectableSchools =
+    directorySchools && directorySchools.length > 0 ? directorySchools : schools;
+
   // Login State
-  const [isLoggedIn, setIsLoggedIn] = useState(false);
-  const [selectedSchoolId, setSelectedSchoolId] = useState('');
+  const [isLoggedIn, setIsLoggedIn] = useState(Boolean(authenticatedSchoolId));
+  const [selectedSchoolId, setSelectedSchoolId] = useState(authenticatedSchoolId || '');
   const [schoolSearch, setSchoolSearch] = useState('');
   const [showSchoolDropdown, setShowSchoolDropdown] = useState(false);
   const [password, setPassword] = useState('');
   const [loginError, setLoginError] = useState('');
-  const [activeSchool, setActiveSchool] = useState<School | null>(null);
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [activeSchool, setActiveSchool] = useState<School | null>(() =>
+    authenticatedSchoolId
+      ? schools.find((s) => s.id === authenticatedSchoolId) || null
+      : null
+  );
 
   // Dashboard tabs
   const [activeTab, setActiveTab] = useState<
-    'settings' | 'staff' | 'leadership' | 'reports' | 'backup'
+    'settings' | 'staff' | 'leadership' | 'instructions' | 'reports' | 'backup'
   >('settings');
   const [staffRoleTab, setStaffRoleTab] = useState<StaffRoleType>('معلم');
+
+  // Search/filter/sort in Principal tabs
+  const [staffSearch, setStaffSearch] = useState('');
+  const [teacherStatusFilter, setTeacherStatusFilter] = useState<string>('all');
+  const [staffSortBy, setStaffSortBy] = useState<'name' | 'code' | 'hours'>('name');
+  const [leadSearch, setLeadSearch] = useState('');
+  const [leadPosFilter, setLeadPosFilter] = useState<string>('all');
+  const [instSearch, setInstSearch] = useState('');
+  const [instPriorityFilter, setInstPriorityFilter] = useState<string>('all');
+
+  // Report controls
+  const [reportSearch, setReportSearch] = useState('');
+  const [reportStatusFilter, setReportStatusFilter] = useState('all');
+  const [reportSortCol, setReportSortCol] = useState<'subjectName' | 'required' | 'deficitTeachers' | 'surplusTeachers'>('subjectName');
+  const [reportSortDir, setReportSortDir] = useState<'asc' | 'desc'>('asc');
+  const [printOrientation, setPrintOrientation] = useState<PrintOrientation>('portrait');
 
   // Toast
   const [toast, setToast] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
@@ -160,6 +219,37 @@ export default function SchoolPrincipalPortal({
 
   const [pdfStatus, setPdfStatus] = useState<'idle' | 'rendering'>('idle');
 
+  // Sync external authenticatedSchoolId / schools list updates
+  useEffect(() => {
+    if (authenticatedSchoolId) {
+      setSelectedSchoolId(authenticatedSchoolId);
+      setIsLoggedIn(true);
+      const matched = schools.find((s) => s.id === authenticatedSchoolId);
+      if (matched) {
+        setActiveSchool(matched);
+      } else {
+        const dirEntry = selectableSchools.find((d) => d.id === authenticatedSchoolId);
+        if (dirEntry) {
+          setActiveSchool({
+            id: dirEntry.id,
+            code: dirEntry.code,
+            name: dirEntry.name,
+            stage: dirEntry.stage,
+            type: dirEntry.type,
+            classesCount: 1,
+            classesPerGrade: {},
+            academicYear: '2025/2026',
+            createdAt: new Date().toISOString(),
+          });
+        }
+      }
+    } else if (revocationNotice) {
+      setIsLoggedIn(false);
+      setActiveSchool(null);
+      setLoginError(revocationNotice);
+    }
+  }, [authenticatedSchoolId, revocationNotice, schools]);
+
   useEffect(() => {
     if (activeSchool) {
       const latest = schools.find((s) => s.id === activeSchool.id);
@@ -175,25 +265,60 @@ export default function SchoolPrincipalPortal({
     }
   }, [schools, activeSchool?.id]);
 
-  const filteredSchools = schools.filter(
+  const filteredSchools = selectableSchools.filter(
     (s) =>
       s.name.toLowerCase().includes(schoolSearch.toLowerCase()) ||
       s.code.includes(schoolSearch)
   );
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedSchoolId) {
       setLoginError('يرجى اختيار المدرسة أولاً!');
       return;
     }
 
+    if (onAuthenticatePrincipal) {
+      setIsLoggingIn(true);
+      setLoginError('');
+      try {
+        const res = await onAuthenticatePrincipal(selectedSchoolId, password);
+        if (res.ok) {
+          const sch =
+            schools.find((s) => s.id === selectedSchoolId) ||
+            (() => {
+              const dir = selectableSchools.find((d) => d.id === selectedSchoolId);
+              if (!dir) return null;
+              return {
+                id: dir.id,
+                code: dir.code,
+                name: dir.name,
+                stage: dir.stage,
+                type: dir.type,
+                classesCount: 1,
+                classesPerGrade: {},
+                academicYear: '2025/2026',
+                createdAt: new Date().toISOString(),
+              } as School;
+            })();
+          if (sch) setActiveSchool(sch);
+          setIsLoggedIn(true);
+          showToast(`تم تسجيل الدخول بنجاح والمزامنة اللحظية لـ ${sch?.name || ''}`);
+        } else {
+          setLoginError('reason' in res ? res.reason : 'الرقم السري غير صحيح!');
+        }
+      } finally {
+        setIsLoggingIn(false);
+      }
+      return;
+    }
+
+    // Local fallback if used standalone
     const school = schools.find((s) => s.id === selectedSchoolId);
     if (!school) {
       setLoginError('المدرسة المحددة غير موجودة!');
       return;
     }
-
     const correctPassword = school.password || '123456';
     if (password === correctPassword) {
       setActiveSchool(school);
@@ -231,6 +356,27 @@ export default function SchoolPrincipalPortal({
   const activeStaff = schoolStaff.filter((s) => s.schoolId === activeSchool?.id);
   const activeLeadership = leadership.filter((l) => l.schoolId === activeSchool?.id);
 
+  const visibleInstructions = instructions.filter((inst) => {
+    if (!inst.isActive) return false;
+    if (!activeSchool) return true;
+    return (
+      inst.targetStage === 'all' ||
+      inst.targetStage === activeSchool.stage ||
+      inst.targetStage === getCoreStage(activeSchool.stage)
+    );
+  });
+
+  const filteredInstructions = visibleInstructions.filter((inst) => {
+    const q = instSearch.trim().toLowerCase();
+    const matchesSearch =
+      !q || inst.title.toLowerCase().includes(q) || inst.body.toLowerCase().includes(q);
+    const matchesPriority =
+      instPriorityFilter === 'all' || inst.priority === instPriorityFilter;
+    return matchesSearch && matchesPriority;
+  });
+
+  const urgentInstructions = visibleInstructions.filter((i) => i.priority === 'عاجل');
+
   const getStaffCountByRole = (role: StaffRoleType) => {
     if (role === 'معلم') return activeTeachers.length;
     return activeStaff.filter((s) => {
@@ -240,6 +386,26 @@ export default function SchoolPrincipalPortal({
       return false;
     }).length;
   };
+
+  const filteredTeachersList = activeTeachers
+    .filter((t) => {
+      const q = staffSearch.trim().toLowerCase();
+      const matchesQ =
+        !q ||
+        t.name.toLowerCase().includes(q) ||
+        t.subject.toLowerCase().includes(q) ||
+        t.code.includes(q) ||
+        (t.nationalId || '').includes(q) ||
+        (t.phone || '').includes(q);
+      const matchesStatus =
+        teacherStatusFilter === 'all' || t.status === teacherStatusFilter;
+      return matchesQ && matchesStatus;
+    })
+    .sort((a, b) => {
+      if (staffSortBy === 'code') return a.code.localeCompare(b.code);
+      if (staffSortBy === 'hours') return (b.actualHours || 0) - (a.actualHours || 0);
+      return a.name.localeCompare(b.name, 'ar');
+    });
 
   // Staff handlers
   const resetStaffForm = () => {
@@ -296,7 +462,7 @@ export default function SchoolPrincipalPortal({
         notes: staffNotes.trim(),
         updatedAt: new Date().toISOString(),
       });
-      showToast('تم تعديل بيانات الموظف بنجاح!');
+      showToast('تم تعديل بيانات الموظف ومزامنتها لحظياً!');
     } else {
       onAddSchoolStaff({
         schoolId: activeSchool.id,
@@ -326,8 +492,11 @@ export default function SchoolPrincipalPortal({
     setTeacherCode('');
     setTeacherSubject('');
     setTeacherJobDegree('معلم');
-    const defaultQuota =
-      activeSchool && getCoreStage(activeSchool.stage) === 'primary' ? 20 : 18;
+    const core = activeSchool ? getCoreStage(activeSchool.stage) : 'primary';
+    const defaultQuota = Number(
+      (activeSchool && (defaultQuotas?.[activeSchool.stage] ?? defaultQuotas?.[core])) ??
+        (core === 'primary' ? 20 : 18)
+    );
     setTeacherLegalQuota(defaultQuota);
     setTeacherActualHours(defaultQuota);
     setTeacherStatus('أصلي');
@@ -398,14 +567,14 @@ export default function SchoolPrincipalPortal({
         ...teacherData,
         updatedAt: new Date().toISOString(),
       });
-      showToast('تم تعديل بيانات المعلم بنجاح!');
+      showToast('تم تعديل بيانات المعلم ومزامنتها بنجاح!');
     } else {
       if (teachers.some((t) => t.code === teacherData.code)) {
         setTeacherFormError('كود المعلم هذا مسجل بالفعل لمعلم آخر!');
         return;
       }
       onAddTeacher(teacherData);
-      showToast('تمت إضافة المعلم الجديد بنجاح!');
+      showToast('تمت إضافة المعلم الجديد وإرساله للإدارة!');
     }
     setShowTeacherModal(false);
     resetTeacherForm();
@@ -452,7 +621,7 @@ export default function SchoolPrincipalPortal({
 
     if (editingLeadId) {
       onUpdateLeadership(editingLeadId, payload);
-      showToast('تم تحديث بيانات القيادة بنجاح!');
+      showToast('تم تحديث بيانات القيادة ومزامنتها بنجاح!');
     } else {
       onAddLeadership(payload);
       showToast('تم تسجيل القيادة المدرسية الجديدة وإرسالها للإدارة!');
@@ -533,7 +702,7 @@ export default function SchoolPrincipalPortal({
             importedLeadership.map((l) => ({ ...l, schoolId: targetId, schoolName: normalizedSchool.name })),
             importedStaff.map((s) => ({ ...s, schoolId: targetId, schoolName: normalizedSchool.name }))
           );
-          showToast('تم استيراد واسترجاع كافة بيانات المدرسة بنجاح!');
+          showToast('تم استيراد واسترجاع كافة بيانات المدرسة ومزامنتها بنجاح!');
         }
       } catch {
         showToast('حدث خطأ أثناء قراءة ملف النسخ الاحتياطي.', 'error');
@@ -541,6 +710,10 @@ export default function SchoolPrincipalPortal({
     };
     reader.readAsText(file);
   };
+
+  const approvedStageSubjects = activeSchool
+    ? stageSubjects[activeSchool.stage] || stageSubjects[getCoreStage(activeSchool.stage)] || []
+    : [];
 
   return (
     <div className="min-h-screen bg-slate-50 text-right" dir="rtl">
@@ -636,10 +809,11 @@ export default function SchoolPrincipalPortal({
               <div className="pt-2 flex gap-2">
                 <button
                   type="submit"
-                  className="flex-1 py-2.5 bg-[#003366] hover:bg-blue-950 text-white font-bold rounded-xl shadow-md transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                  disabled={isLoggingIn}
+                  className="flex-1 py-2.5 bg-[#003366] hover:bg-blue-950 text-white font-bold rounded-xl shadow-md transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
-                  <ShieldCheck size={16} />
-                  <span>تسجيل الدخول الآمن</span>
+                  {isLoggingIn ? <Loader2 size={16} className="animate-spin" /> : <ShieldCheck size={16} />}
+                  <span>{isLoggingIn ? 'جاري التحقق...' : 'تسجيل الدخول الآمن'}</span>
                 </button>
                 <button
                   type="button"
@@ -669,19 +843,45 @@ export default function SchoolPrincipalPortal({
               </div>
             </div>
 
-            <button
-              onClick={() => {
-                setIsLoggedIn(false);
-                setActiveSchool(null);
-                setPassword('');
-                onLogout();
-              }}
-              className="px-4 py-2 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold rounded-xl flex items-center gap-1.5 cursor-pointer"
-            >
-              <LogOut size={14} />
-              <span>تسجيل الخروج</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-3">
+              <SyncStatusBadge
+                status={syncStatus}
+                lastSyncedAt={lastSyncedAt}
+                isOnline={isOnline}
+                onSyncNow={onSyncNow}
+              />
+
+              <button
+                onClick={() => {
+                  setIsLoggedIn(false);
+                  setActiveSchool(null);
+                  setPassword('');
+                  onLogout();
+                }}
+                className="px-4 py-2 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold rounded-xl flex items-center gap-1.5 cursor-pointer"
+              >
+                <LogOut size={14} />
+                <span>تسجيل الخروج</span>
+              </button>
+            </div>
           </header>
+
+          {urgentInstructions.length > 0 && activeTab !== 'instructions' && (
+            <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs print:hidden">
+              <div className="flex items-center gap-2 text-amber-900 font-bold">
+                <Megaphone size={16} className="text-amber-700 shrink-0" />
+                <span>
+                  تعميم عاجل من إدارة التنسيق: {urgentInstructions[0].title}
+                </span>
+              </div>
+              <button
+                onClick={() => setActiveTab('instructions')}
+                className="px-3 py-1 bg-amber-600 text-white rounded-lg font-bold cursor-pointer"
+              >
+                قراءة التعليمات ({visibleInstructions.length})
+              </button>
+            </div>
+          )}
 
           {/* Main Grid */}
           <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
@@ -725,6 +925,25 @@ export default function SchoolPrincipalPortal({
                 </button>
 
                 <button
+                  onClick={() => setActiveTab('instructions')}
+                  className={`w-full text-right px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center justify-between gap-2 cursor-pointer ${
+                    activeTab === 'instructions'
+                      ? 'bg-[#003366] text-white shadow-md'
+                      : 'text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <span className="flex items-center gap-3">
+                    <Megaphone size={15} />
+                    <span>تعليمات الإدارة</span>
+                  </span>
+                  {visibleInstructions.length > 0 && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] bg-amber-500 text-slate-950 font-black">
+                      {visibleInstructions.length}
+                    </span>
+                  )}
+                </button>
+
+                <button
                   onClick={() => setActiveTab('reports')}
                   className={`w-full text-right px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-3 cursor-pointer ${
                     activeTab === 'reports'
@@ -762,75 +981,121 @@ export default function SchoolPrincipalPortal({
             {/* Content Area */}
             <main className="lg:col-span-3 space-y-6">
               {activeTab === 'settings' && activeSchool && (
-                <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-5 text-xs">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                    <h2 className="font-extrabold text-slate-800 text-sm">بيانات المدرسة الأساسية وإحصاء الطلاب</h2>
-                    <button
-                      onClick={handleSaveSettings}
-                      className="px-4 py-2 bg-[#003366] hover:bg-blue-950 text-white font-bold rounded-xl flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Save size={14} />
-                      <span>حفظ التغييرات</span>
-                    </button>
+                <div className="space-y-6">
+                  <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-5 text-xs">
+                    <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                      <h2 className="font-extrabold text-slate-800 text-sm">بيانات المدرسة الأساسية وإحصاء الطلاب</h2>
+                      <button
+                        onClick={handleSaveSettings}
+                        className="px-4 py-2 bg-[#003366] hover:bg-blue-950 text-white font-bold rounded-xl flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Save size={14} />
+                        <span>حفظ وإرسال للإدارة</span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block font-bold text-slate-600 mb-1">اسم المدرسة *</label>
+                        <input
+                          type="text"
+                          value={schoolName}
+                          onChange={(e) => setSchoolName(e.target.value)}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg outline-none focus:border-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-600 mb-1">العام الدراسي</label>
+                        <input
+                          type="text"
+                          value={academicYear}
+                          onChange={(e) => setAcademicYear(e.target.value)}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-600 mb-1">العنوان التفصيلي</label>
+                        <input
+                          type="text"
+                          value={address}
+                          onChange={(e) => setAddress(e.target.value)}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-600 mb-1">إجمالي الفصول الدراسية</label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={classesCount}
+                          onChange={(e) => setClassesCount(Number(e.target.value))}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-600 mb-1">عدد الطلاب (بنين)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={boysCount}
+                          onChange={(e) => setBoysCount(Number(e.target.value))}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-600 mb-1">عدد الطالبات (بنات)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={girlsCount}
+                          onChange={(e) => setGirlsCount(Number(e.target.value))}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono outline-none"
+                        />
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block font-bold text-slate-600 mb-1">اسم المدرسة *</label>
-                      <input
-                        type="text"
-                        value={schoolName}
-                        onChange={(e) => setSchoolName(e.target.value)}
-                        className="w-full px-3 py-2 border border-slate-200 rounded-lg outline-none focus:border-blue-500"
-                      />
+                  {/* Read-only Admin Synced Subjects & Quotas */}
+                  <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                      <div>
+                        <h3 className="font-extrabold text-slate-800 text-sm flex items-center gap-2">
+                          <Lock size={15} className="text-[#003366]" />
+                          <span>المقررات والأنصبة المعتمدة من الإدارة لمرحلة ({getStageLabel(activeSchool.stage)})</span>
+                        </h3>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          تُحدّث تلقائياً ولحظياً من إدارة التنسيق العام (للعرض والقراءة فقط)
+                        </p>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 font-bold text-[10px]">
+                        مقفل ضد التعديل من المدرسة
+                      </span>
                     </div>
-                    <div>
-                      <label className="block font-bold text-slate-600 mb-1">العام الدراسي</label>
-                      <input
-                        type="text"
-                        value={academicYear}
-                        onChange={(e) => setAcademicYear(e.target.value)}
-                        className="w-full px-3 py-2 border border-slate-200 rounded-lg outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-600 mb-1">العنوان التفصيلي</label>
-                      <input
-                        type="text"
-                        value={address}
-                        onChange={(e) => setAddress(e.target.value)}
-                        className="w-full px-3 py-2 border border-slate-200 rounded-lg outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-600 mb-1">إجمالي الفصول الدراسية</label>
-                      <input
-                        type="number"
-                        min={1}
-                        value={classesCount}
-                        onChange={(e) => setClassesCount(Number(e.target.value))}
-                        className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-600 mb-1">عدد الطلاب (بنين)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={boysCount}
-                        onChange={(e) => setBoysCount(Number(e.target.value))}
-                        className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-600 mb-1">عدد الطالبات (بنات)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={girlsCount}
-                        onChange={(e) => setGirlsCount(Number(e.target.value))}
-                        className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono outline-none"
-                      />
+
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-right divide-y divide-slate-100 border border-slate-100">
+                        <thead className="bg-slate-50 text-slate-600 font-bold">
+                          <tr>
+                            <th className="p-2.5">المادة الدراسية</th>
+                            <th className="p-2.5 text-center">حصص الفصل</th>
+                            <th className="p-2.5 text-center">النصاب القانوني للمعلم</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {approvedStageSubjects.map((sub, i) => (
+                            <tr key={i}>
+                              <td className="p-2.5 font-bold text-slate-800">{sub.name}</td>
+                              <td className="p-2.5 text-center font-mono">{sub.quotaPerClass}</td>
+                              <td className="p-2.5 text-center font-mono">
+                                {sub.teacherLegalQuota ||
+                                  defaultQuotas?.[activeSchool.stage] ||
+                                  defaultQuotas?.[getCoreStage(activeSchool.stage)] ||
+                                  (getCoreStage(activeSchool.stage) === 'primary' ? 20 : 18)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
                     </div>
                   </div>
                 </div>
@@ -888,6 +1153,45 @@ export default function SchoolPrincipalPortal({
                     )}
                   </div>
 
+                  {/* Fast Search & Filter Strip */}
+                  <div className="bg-white rounded-2xl border border-slate-100 p-4 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                    <div className="relative">
+                      <Search size={14} className="absolute right-3 top-2.5 text-slate-400" />
+                      <input
+                        type="text"
+                        placeholder="بحث بالاسم، المادة، المسمى، الكود، الرقم القومي، الهاتف..."
+                        value={staffSearch}
+                        onChange={(e) => setStaffSearch(e.target.value)}
+                        className="w-full pl-3 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-lg outline-none"
+                      />
+                    </div>
+                    {staffRoleTab === 'معلم' ? (
+                      <select
+                        value={teacherStatusFilter}
+                        onChange={(e) => setTeacherStatusFilter(e.target.value)}
+                        className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-bold outline-none"
+                      >
+                        <option value="all">كل حالات الانتداب</option>
+                        <option value="أصلي">أصلي</option>
+                        <option value="منتدب كلي">منتدب كلي</option>
+                        <option value="منتدب جزئي">منتدب جزئي</option>
+                      </select>
+                    ) : (
+                      <div className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-bold text-slate-500">
+                        القسم: {staffRoleTab}
+                      </div>
+                    )}
+                    <select
+                      value={staffSortBy}
+                      onChange={(e) => setStaffSortBy(e.target.value as any)}
+                      className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-bold outline-none"
+                    >
+                      <option value="name">فرز حسب: الاسم</option>
+                      <option value="code">فرز حسب: الكود</option>
+                      {staffRoleTab === 'معلم' && <option value="hours">فرز حسب: الحصص الفعلية</option>}
+                    </select>
+                  </div>
+
                   <div className="bg-white rounded-2xl border border-slate-100 p-5 shadow-sm space-y-4">
                     <div className="flex justify-between items-center pb-3 border-b border-slate-100">
                       <h3 className="font-extrabold text-slate-800 text-sm">
@@ -903,7 +1207,7 @@ export default function SchoolPrincipalPortal({
                           : 'عمال الخدمات والمعاونين'}
                       </h3>
                       <span className="text-xs text-slate-400">
-                        العدد الحالي: {getStaffCountByRole(staffRoleTab)}
+                        العدد المعروض: {staffRoleTab === 'معلم' ? filteredTeachersList.length : getStaffCountByRole(staffRoleTab)}
                       </span>
                     </div>
 
@@ -928,7 +1232,7 @@ export default function SchoolPrincipalPortal({
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
-                            {activeTeachers.map((t) => (
+                            {filteredTeachersList.map((t) => (
                               <tr key={t.id} className="hover:bg-slate-50/50">
                                 <td className="p-3 font-bold text-slate-800">{t.name}</td>
                                 <td className="p-3 text-[#003366] font-semibold">{t.subject}</td>
@@ -951,10 +1255,8 @@ export default function SchoolPrincipalPortal({
                                   </button>
                                   <button
                                     onClick={() => {
-                                      if (confirm('هل أنت متأكد من حذف هذا المعلم؟')) {
-                                        onDeleteTeacher(t.id);
-                                        showToast('تم حذف المعلم بنجاح!');
-                                      }
+                                      onDeleteTeacher(t.id);
+                                      showToast('تم حذف المعلم بنجاح!');
                                     }}
                                     className="p-1 bg-red-50 hover:bg-red-100 text-red-500 rounded border border-red-100 cursor-pointer"
                                   >
@@ -963,10 +1265,10 @@ export default function SchoolPrincipalPortal({
                                 </td>
                               </tr>
                             ))}
-                            {activeTeachers.length === 0 && (
+                            {filteredTeachersList.length === 0 && (
                               <tr>
                                 <td colSpan={13} className="text-center p-6 text-slate-400">
-                                  لا يوجد معلمون مسجلون بهذه المدرسة بعد
+                                  لا يوجد معلمون مطابقون لنتائج البحث
                                 </td>
                               </tr>
                             )}
@@ -992,15 +1294,28 @@ export default function SchoolPrincipalPortal({
                           </thead>
                           <tbody className="divide-y divide-slate-100">
                             {(() => {
-                              const filteredStaffList = activeStaff.filter((s) => {
-                                if (s.roleType === staffRoleTab) return true;
-                                if (
-                                  s.roleType === 'مشرف نشاط وإداري' &&
-                                  (staffRoleTab === 'مشرف نشاط' || staffRoleTab === 'إداري')
-                                )
-                                  return true;
-                                return false;
-                              });
+                              const q = staffSearch.trim().toLowerCase();
+                              const filteredStaffList = activeStaff
+                                .filter((s) => {
+                                  const matchRole =
+                                    s.roleType === staffRoleTab ||
+                                    (s.roleType === 'مشرف نشاط وإداري' &&
+                                      (staffRoleTab === 'مشرف نشاط' || staffRoleTab === 'إداري'));
+                                  if (!matchRole) return false;
+                                  if (!q) return true;
+                                  return (
+                                    s.name.toLowerCase().includes(q) ||
+                                    s.jobTitle.toLowerCase().includes(q) ||
+                                    (s.code || '').includes(q) ||
+                                    (s.nationalId || '').includes(q) ||
+                                    (s.phone || '').includes(q)
+                                  );
+                                })
+                                .sort((a, b) =>
+                                  staffSortBy === 'code'
+                                    ? (a.code || '').localeCompare(b.code || '')
+                                    : a.name.localeCompare(b.name, 'ar')
+                                );
 
                               return (
                                 <>
@@ -1024,10 +1339,8 @@ export default function SchoolPrincipalPortal({
                                         </button>
                                         <button
                                           onClick={() => {
-                                            if (confirm('هل أنت متأكد من حذف هذا الموظف؟')) {
-                                              onDeleteSchoolStaff(s.id);
-                                              showToast('تم حذف الموظف بنجاح!');
-                                            }
+                                            onDeleteSchoolStaff(s.id);
+                                            showToast('تم حذف الموظف بنجاح!');
                                           }}
                                           className="p-1 bg-red-50 hover:bg-red-100 text-red-500 rounded border border-red-100 cursor-pointer"
                                         >
@@ -1039,7 +1352,7 @@ export default function SchoolPrincipalPortal({
                                   {filteredStaffList.length === 0 && (
                                     <tr>
                                       <td colSpan={10} className="text-center p-6 text-slate-400">
-                                        لا يوجد موظفون في هذا القسم بعد.
+                                        لا يوجد موظفون مطابقون في هذا القسم.
                                       </td>
                                     </tr>
                                   )}
@@ -1056,7 +1369,7 @@ export default function SchoolPrincipalPortal({
 
               {activeTab === 'leadership' && activeSchool && (
                 <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
-                  <div className="flex justify-between items-center border-b border-slate-100 pb-3">
+                  <div className="flex flex-wrap justify-between items-center gap-3 border-b border-slate-100 pb-3">
                     <h3 className="font-extrabold text-slate-800 text-sm">قيادات المدرسة (مدير ووكلاء)</h3>
                     <button
                       onClick={handleOpenAddLead}
@@ -1065,6 +1378,28 @@ export default function SchoolPrincipalPortal({
                       <Plus size={14} />
                       <span>إضافة قيادة</span>
                     </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                    <div className="relative">
+                      <Search size={14} className="absolute right-3 top-2.5 text-slate-400" />
+                      <input
+                        type="text"
+                        placeholder="بحث بالاسم أو الكود أو الرقم القومي..."
+                        value={leadSearch}
+                        onChange={(e) => setLeadSearch(e.target.value)}
+                        className="w-full pl-3 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-lg outline-none"
+                      />
+                    </div>
+                    <select
+                      value={leadPosFilter}
+                      onChange={(e) => setLeadPosFilter(e.target.value)}
+                      className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-bold outline-none"
+                    >
+                      <option value="all">كل المناصب القيادية</option>
+                      <option value="مدير مدرسة">مدير مدرسة</option>
+                      <option value="وكيل">وكيل</option>
+                    </select>
                   </div>
 
                   <div className="overflow-x-auto text-xs">
@@ -1081,7 +1416,18 @@ export default function SchoolPrincipalPortal({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {activeLeadership.map((lead) => (
+                        {activeLeadership
+                          .filter((lead) => {
+                            const q = leadSearch.trim().toLowerCase();
+                            const matchQ =
+                              !q ||
+                              lead.name.toLowerCase().includes(q) ||
+                              (lead.code || '').includes(q) ||
+                              (lead.nationalId || '').includes(q);
+                            const matchPos = leadPosFilter === 'all' || lead.position === leadPosFilter;
+                            return matchQ && matchPos;
+                          })
+                          .map((lead) => (
                           <tr key={lead.id}>
                             <td className="p-3 font-bold">{lead.name}</td>
                             <td className="p-3 font-semibold text-[#003366]">{lead.position}</td>
@@ -1098,10 +1444,8 @@ export default function SchoolPrincipalPortal({
                               </button>
                               <button
                                 onClick={() => {
-                                  if (confirm('حذف سجل القيادة؟')) {
-                                    onDeleteLeadership(lead.id);
-                                    showToast('تم حذف القيادة بنجاح!');
-                                  }
+                                  onDeleteLeadership(lead.id);
+                                  showToast('تم حذف القيادة بنجاح!');
                                 }}
                                 className="p-1 bg-red-50 text-red-600 rounded border border-red-100 cursor-pointer"
                               >
@@ -1123,6 +1467,80 @@ export default function SchoolPrincipalPortal({
                 </div>
               )}
 
+              {activeTab === 'instructions' && activeSchool && (
+                <div className="space-y-4">
+                  <div className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="font-extrabold text-slate-800 text-sm flex items-center gap-2">
+                        <Megaphone size={18} className="text-[#003366]" />
+                        <span>التعليمات والتوجيهات الواردة من الإدارة</span>
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-1">
+                        صندوق التعليمات الرسمية الموجهة للمدرسة (للقراءة فقط — تصل لحظياً عند إصدارها من الإدارة)
+                      </p>
+                    </div>
+                    <span className="px-3 py-1 rounded-full bg-slate-100 text-slate-700 text-xs font-bold">
+                      {filteredInstructions.length} تعميم
+                    </span>
+                  </div>
+
+                  <div className="bg-white rounded-2xl border border-slate-200 p-4 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                    <div className="relative">
+                      <Search size={14} className="absolute right-3 top-2.5 text-slate-400" />
+                      <input
+                        type="text"
+                        placeholder="بحث في نص التعليمات..."
+                        value={instSearch}
+                        onChange={(e) => setInstSearch(e.target.value)}
+                        className="w-full pl-3 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-lg outline-none"
+                      />
+                    </div>
+                    <select
+                      value={instPriorityFilter}
+                      onChange={(e) => setInstPriorityFilter(e.target.value)}
+                      className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-bold outline-none"
+                    >
+                      <option value="all">كل درجات الأهمية</option>
+                      <option value="عاجل">عاجل</option>
+                      <option value="هام">هام</option>
+                      <option value="عادي">عادي</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-3">
+                    {filteredInstructions.map((inst) => (
+                      <div key={inst.id} className="bg-white rounded-2xl border border-slate-200 p-5 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                              inst.priority === 'عاجل'
+                                ? 'bg-red-100 text-red-700'
+                                : inst.priority === 'هام'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-blue-50 text-[#003366]'
+                            }`}
+                          >
+                            {inst.priority}
+                          </span>
+                          <span className="text-[10px] text-slate-400 font-mono">
+                            {new Date(inst.updatedAt).toLocaleString('ar-EG')}
+                          </span>
+                        </div>
+                        <h4 className="font-extrabold text-slate-900 text-sm">{inst.title}</h4>
+                        <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-line">
+                          {inst.body}
+                        </p>
+                      </div>
+                    ))}
+                    {filteredInstructions.length === 0 && (
+                      <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-400">
+                        لا توجد تعليمات نشطة حالياً.
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {activeTab === 'reports' && activeSchool && (() => {
                 const report =
                   (customReports && customReports[activeSchool.id]) ||
@@ -1132,7 +1550,8 @@ export default function SchoolPrincipalPortal({
                     stageSubjects[activeSchool.stage] ||
                       stageSubjects[getCoreStage(activeSchool.stage)] ||
                       [],
-                    schoolStaff
+                    schoolStaff,
+                    defaultQuotas
                   );
 
                 const totalDeficitTeachers =
@@ -1148,12 +1567,55 @@ export default function SchoolPrincipalPortal({
                     0
                   );
 
+                const displayedSubjects = (report.subjects || [])
+                  .filter((sub: any) => {
+                    const q = reportSearch.trim().toLowerCase();
+                    const matchesQ = !q || sub.subjectName.toLowerCase().includes(q);
+                    const matchesStatus =
+                      reportStatusFilter === 'all' || sub.status === reportStatusFilter;
+                    return matchesQ && matchesStatus;
+                  })
+                  .sort((a: any, b: any) => {
+                    let cmp = 0;
+                    if (reportSortCol === 'subjectName') {
+                      cmp = String(a.subjectName).localeCompare(String(b.subjectName), 'ar');
+                    } else {
+                      cmp = (Number(a[reportSortCol]) || 0) - (Number(b[reportSortCol]) || 0);
+                    }
+                    return reportSortDir === 'asc' ? cmp : -cmp;
+                  });
+
+                const reportTotals = displayedSubjects.reduce(
+                  (acc: any, s: any) => ({
+                    required: acc.required + (Number(s.required) || 0),
+                    teachersCount: acc.teachersCount + (Number(s.teachersCount) || 0),
+                    totalAvailable: acc.totalAvailable + (Number(s.totalAvailable) || 0),
+                    deficitTeachers: acc.deficitTeachers + (Number(s.deficitTeachers) || 0),
+                    surplusTeachers: acc.surplusTeachers + (Number(s.surplusTeachers) || 0),
+                  }),
+                  { required: 0, teachersCount: 0, totalAvailable: 0, deficitTeachers: 0, surplusTeachers: 0 }
+                );
+                const coveragePct =
+                  reportTotals.required > 0
+                    ? Math.round((reportTotals.totalAvailable / reportTotals.required) * 100)
+                    : 100;
+
+                const toggleReportSort = (col: typeof reportSortCol) => {
+                  if (reportSortCol === col) {
+                    setReportSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+                  } else {
+                    setReportSortCol(col);
+                    setReportSortDir(col === 'subjectName' ? 'asc' : 'desc');
+                  }
+                };
+
                 const handleDownloadPDF = async () => {
                   setPdfStatus('rendering');
                   try {
                     await exportElementToPDF(
                       'principal-school-report-container',
-                      `تقرير_عجز_زيادة_${activeSchool.name}`
+                      `تقرير_عجز_زيادة_${activeSchool.name}`,
+                      printOrientation
                     );
                     showToast('تم تصدير ملف PDF بنجاح!');
                   } catch {
@@ -1165,31 +1627,81 @@ export default function SchoolPrincipalPortal({
 
                 return (
                   <div className="space-y-6">
-                    <div className="bg-white rounded-2xl border border-slate-100 p-4 shadow-sm flex flex-wrap justify-between items-center gap-3 print:hidden">
-                      <div>
-                        <h3 className="font-extrabold text-slate-800 text-sm">تحميل وطباعة تقرير العجز والزيادة</h3>
-                        <p className="text-xs text-slate-500">تقرير إحصائي فوري يستعرض أنصبة المواد وعجز وزيادة الهيئة التعليمية والإدارية</p>
+                    <div className="bg-white rounded-2xl border border-slate-100 p-4 shadow-sm space-y-3 print:hidden">
+                      <div className="flex flex-wrap justify-between items-center gap-3">
+                        <div>
+                          <h3 className="font-extrabold text-slate-800 text-sm">تحميل وطباعة تقرير العجز والزيادة</h3>
+                          <p className="text-xs text-slate-500">تقرير إحصائي فوري بالإجماليات والنسب يدعم الطباعة الرأسية والأفقية</p>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <div className="flex bg-slate-100 p-1 rounded-lg text-xs font-bold">
+                            <button
+                              type="button"
+                              onClick={() => setPrintOrientation('portrait')}
+                              className={`px-2.5 py-1 rounded cursor-pointer ${
+                                printOrientation === 'portrait'
+                                  ? 'bg-white text-[#003366] shadow-sm'
+                                  : 'text-slate-600'
+                              }`}
+                            >
+                              رأسي
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPrintOrientation('landscape')}
+                              className={`px-2.5 py-1 rounded cursor-pointer ${
+                                printOrientation === 'landscape'
+                                  ? 'bg-white text-[#003366] shadow-sm'
+                                  : 'text-slate-600'
+                              }`}
+                            >
+                              أفقي
+                            </button>
+                          </div>
+
+                          <button
+                            onClick={handleDownloadPDF}
+                            disabled={pdfStatus !== 'idle'}
+                            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            {pdfStatus === 'rendering' ? (
+                              <Loader2 size={14} className="animate-spin" />
+                            ) : (
+                              <Download size={14} />
+                            )}
+                            <span>تصدير PDF</span>
+                          </button>
+                          <button
+                            onClick={() => triggerPrintWithOrientation(printOrientation)}
+                            className="px-4 py-2 bg-[#003366] hover:bg-blue-950 text-white text-xs font-bold rounded-lg flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Printer size={14} />
+                            <span>طباعة التقرير</span>
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex gap-2">
-                        <button
-                          onClick={handleDownloadPDF}
-                          disabled={pdfStatus !== 'idle'}
-                          className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs pt-2 border-t border-slate-100">
+                        <div className="relative">
+                          <Search size={14} className="absolute right-3 top-2.5 text-slate-400" />
+                          <input
+                            type="text"
+                            placeholder="بحث باسم المادة..."
+                            value={reportSearch}
+                            onChange={(e) => setReportSearch(e.target.value)}
+                            className="w-full pl-3 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-lg outline-none"
+                          />
+                        </div>
+                        <select
+                          value={reportStatusFilter}
+                          onChange={(e) => setReportStatusFilter(e.target.value)}
+                          className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-bold outline-none"
                         >
-                          {pdfStatus === 'rendering' ? (
-                            <Loader2 size={14} className="animate-spin" />
-                          ) : (
-                            <Download size={14} />
-                          )}
-                          <span>تصدير PDF</span>
-                        </button>
-                        <button
-                          onClick={() => window.print()}
-                          className="px-4 py-2 bg-[#003366] hover:bg-blue-950 text-white text-xs font-bold rounded-lg flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Printer size={14} />
-                          <span>طباعة التقرير</span>
-                        </button>
+                          <option value="all">كل الحالات (عجز / زيادة / كفاية)</option>
+                          <option value="عجز">حالات العجز</option>
+                          <option value="زيادة">حالات الزيادة</option>
+                          <option value="كفاية">الكفاية</option>
+                        </select>
                       </div>
                     </div>
 
@@ -1209,7 +1721,8 @@ export default function SchoolPrincipalPortal({
                         </div>
                         <div className="text-xs font-bold text-slate-700 space-y-0.5">
                           <p>المدرسة: <span className="text-[#003366]">{activeSchool.name}</span></p>
-                          <p>المرحلة: {getStageLabel(activeSchool.stage)}</p>
+                          <p>الكود: {activeSchool.code} · المرحلة: {getStageLabel(activeSchool.stage)}</p>
+                          <p className="font-mono text-[10px] text-slate-500">التاريخ: {new Date().toLocaleDateString('ar-EG')}</p>
                         </div>
                       </div>
 
@@ -1238,31 +1751,72 @@ export default function SchoolPrincipalPortal({
                         <table className="w-full text-right divide-y divide-slate-100 border border-slate-100">
                           <thead className="bg-slate-50 text-slate-600 font-bold">
                             <tr>
-                              <th className="p-3">المادة</th>
+                              <th className="p-3 cursor-pointer" onClick={() => toggleReportSort('subjectName')}>
+                                <span className="inline-flex items-center gap-1">المادة <ArrowUpDown size={11} className="print:hidden" /></span>
+                              </th>
                               <th className="p-3 text-center">النصاب للفصل</th>
-                              <th className="p-3 text-center">المطلوب</th>
+                              <th className="p-3 text-center cursor-pointer" onClick={() => toggleReportSort('required')}>
+                                <span className="inline-flex items-center gap-1">المطلوب <ArrowUpDown size={11} className="print:hidden" /></span>
+                              </th>
                               <th className="p-3 text-center">المعلمين</th>
                               <th className="p-3 text-center">المتاح</th>
-                              <th className="p-3 text-center">عجز (معلم)</th>
-                              <th className="p-3 text-center">زيادة (معلم)</th>
+                              <th className="p-3 text-center">التغطية</th>
+                              <th className="p-3 text-center cursor-pointer" onClick={() => toggleReportSort('deficitTeachers')}>
+                                <span className="inline-flex items-center gap-1">عجز (معلم) <ArrowUpDown size={11} className="print:hidden" /></span>
+                              </th>
+                              <th className="p-3 text-center cursor-pointer" onClick={() => toggleReportSort('surplusTeachers')}>
+                                <span className="inline-flex items-center gap-1">زيادة (معلم) <ArrowUpDown size={11} className="print:hidden" /></span>
+                              </th>
                               <th className="p-3 text-center">الموقف</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
-                            {report.subjects.map((sub: any, i: number) => (
-                              <tr key={i}>
-                                <td className="p-3 font-bold">{sub.subjectName}</td>
-                                <td className="p-3 text-center font-mono">{sub.quotaPerClass}</td>
-                                <td className="p-3 text-center font-mono">{sub.required}</td>
-                                <td className="p-3 text-center font-mono">{sub.teachersCount}</td>
-                                <td className="p-3 text-center font-mono">{sub.totalAvailable}</td>
-                                <td className="p-3 text-center font-mono text-red-600 font-bold">{sub.deficitTeachers}</td>
-                                <td className="p-3 text-center font-mono text-emerald-600 font-bold">{sub.surplusTeachers}</td>
-                                <td className="p-3 text-center font-bold">{sub.status}</td>
-                              </tr>
-                            ))}
+                            {displayedSubjects.map((sub: any, i: number) => {
+                              const pct = sub.required > 0 ? Math.round((sub.totalAvailable / sub.required) * 100) : 100;
+                              return (
+                                <tr key={i}>
+                                  <td className="p-3 font-bold">{sub.subjectName}</td>
+                                  <td className="p-3 text-center font-mono">{sub.quotaPerClass}</td>
+                                  <td className="p-3 text-center font-mono">{sub.required}</td>
+                                  <td className="p-3 text-center font-mono">{sub.teachersCount}</td>
+                                  <td className="p-3 text-center font-mono">{sub.totalAvailable}</td>
+                                  <td className="p-3 text-center font-mono font-bold text-[#003366]">{pct}%</td>
+                                  <td className="p-3 text-center font-mono text-red-600 font-bold">{sub.deficitTeachers}</td>
+                                  <td className="p-3 text-center font-mono text-emerald-600 font-bold">{sub.surplusTeachers}</td>
+                                  <td className="p-3 text-center font-bold">{sub.status}</td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
+                          <tfoot className="bg-slate-100 font-extrabold text-slate-900 border-t-2 border-slate-300">
+                            <tr>
+                              <td className="p-3">الإجمالي العام</td>
+                              <td className="p-3 text-center">-</td>
+                              <td className="p-3 text-center font-mono">{reportTotals.required}</td>
+                              <td className="p-3 text-center font-mono">{reportTotals.teachersCount}</td>
+                              <td className="p-3 text-center font-mono">{reportTotals.totalAvailable}</td>
+                              <td className="p-3 text-center font-mono text-[#003366]">{coveragePct}%</td>
+                              <td className="p-3 text-center font-mono text-red-700">{reportTotals.deficitTeachers}</td>
+                              <td className="p-3 text-center font-mono text-emerald-700">{reportTotals.surplusTeachers}</td>
+                              <td className="p-3 text-center">إجمالي المدرسة</td>
+                            </tr>
+                          </tfoot>
                         </table>
+                      </div>
+
+                      <div className="pt-6 border-t border-slate-200 grid grid-cols-3 gap-4 text-center text-[11px] font-bold text-slate-700">
+                        <div className="space-y-6">
+                          <div>مسؤول الإحصاء بالمدرسة</div>
+                          <div className="text-slate-400">........................</div>
+                        </div>
+                        <div className="space-y-6">
+                          <div>وكيل المدرسة لشؤون العاملين</div>
+                          <div className="text-slate-400">........................</div>
+                        </div>
+                        <div className="space-y-6">
+                          <div>مدير المدرسة</div>
+                          <div className="text-slate-400">........................</div>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -1333,7 +1887,7 @@ export default function SchoolPrincipalPortal({
                       </button>
                       <div className="bg-amber-50 rounded-xl p-3 border border-amber-200/50 text-amber-800 flex items-center gap-2">
                         <ShieldAlert size={14} />
-                        <span>سيتم استبدال بيانات المدرسة الحالية ببيانات الملف المستورد.</span>
+                        <span>سيتم استبدال بيانات المدرسة الحالية ببيانات الملف المستورد ومزامنتها سحابياً.</span>
                       </div>
                     </div>
                   </div>

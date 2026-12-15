@@ -31,6 +31,7 @@ export default function BackupRestore({
 }: BackupRestoreProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [statusMsg, setStatusMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
 
   const handleExportBackup = (format: 'json' | 'abhm') => {
     const payload = {
@@ -68,7 +69,7 @@ export default function BackupRestore({
           return;
         }
         onRestoreData(parsed);
-        setStatusMsg({ text: 'تمت استعادة كافة البيانات بنجاح!', type: 'success' });
+        setStatusMsg({ text: 'تمت استعادة كافة البيانات بنجاح ومزامنتها!', type: 'success' });
       } catch {
         setStatusMsg({ text: 'فشل في قراءة ملف النسخة الاحتياطية.', type: 'error' });
       }
@@ -145,18 +146,37 @@ export default function BackupRestore({
             <span className="font-bold text-slate-700">رفع ملف نسخة احتياطية (.abhm / .json)</span>
           </button>
 
-          <button
-            onClick={() => {
-              if (confirm('هل تريد استعادة البيانات الافتراضية للنظام؟')) {
-                onResetDefaults();
-                setStatusMsg({ text: 'تمت استعادة البيانات الافتراضية بنجاح.', type: 'success' });
-              }
-            }}
-            className="w-full py-2.5 bg-red-50 hover:bg-red-100 text-red-700 font-bold rounded-xl flex items-center justify-center gap-1.5 border border-red-200 cursor-pointer"
-          >
-            <RotateCcw size={14} />
-            <span>استعادة البيانات الافتراضية الأولية</span>
-          </button>
+          {confirmReset ? (
+            <div className="p-3 bg-red-50 border border-red-200 rounded-xl flex items-center justify-between gap-2">
+              <span className="font-bold text-red-700">تأكيد استعادة البيانات الافتراضية الأولية؟</span>
+              <div className="flex gap-1.5">
+                <button
+                  onClick={() => {
+                    onResetDefaults();
+                    setConfirmReset(false);
+                    setStatusMsg({ text: 'تمت استعادة البيانات الافتراضية ومزامنتها بنجاح.', type: 'success' });
+                  }}
+                  className="px-3 py-1.5 bg-red-600 text-white font-bold rounded-lg cursor-pointer"
+                >
+                  تأكيد
+                </button>
+                <button
+                  onClick={() => setConfirmReset(false)}
+                  className="px-3 py-1.5 bg-white text-slate-700 font-bold rounded-lg border border-slate-200 cursor-pointer"
+                >
+                  إلغاء
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              onClick={() => setConfirmReset(true)}
+              className="w-full py-2.5 bg-red-50 hover:bg-red-100 text-red-700 font-bold rounded-xl flex items-center justify-center gap-1.5 border border-red-200 cursor-pointer"
+            >
+              <RotateCcw size={14} />
+              <span>استعادة البيانات الافتراضية الأولية</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

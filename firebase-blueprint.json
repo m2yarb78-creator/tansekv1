@@ -1,0 +1,265 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized educational administration coordinator account",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 150 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "SchoolDirectoryItem": {
+      "title": "SchoolDirectoryItem",
+      "description": "Non-sensitive school directory entry for login selector",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "maxLength": 40 },
+        "name": { "type": "string", "maxLength": 200 },
+        "stage": { "type": "string", "maxLength": 40 },
+        "type": { "type": "string", "maxLength": 20 },
+        "isPublic": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "name", "stage", "type", "isPublic", "updatedAt"]
+    },
+    "School": {
+      "title": "School",
+      "description": "Full school profile managed by administration and updated by principal",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "maxLength": 40 },
+        "name": { "type": "string", "maxLength": 200 },
+        "stage": { "type": "string", "maxLength": 40 },
+        "type": { "type": "string", "maxLength": 20 },
+        "classesCount": { "type": "number" },
+        "classesPerGrade": { "type": "object" },
+        "academicYear": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 300 },
+        "boysCount": { "type": "number" },
+        "girlsCount": { "type": "number" },
+        "studentBoysCount": { "type": "number" },
+        "studentGirlsCount": { "type": "number" },
+        "studentTotalCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "name", "stage", "type", "classesCount", "academicYear", "createdAt", "updatedAt"]
+    },
+    "SchoolPrivate": {
+      "title": "SchoolPrivate",
+      "description": "Admin-only school credential storage for viewing/resetting passwords",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "password": { "type": "string", "maxLength": 64 },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "password", "isActive", "updatedAt"]
+    },
+    "SchoolAuthLookup": {
+      "title": "SchoolAuthLookup",
+      "description": "Hashed credential verification record checked by Firestore rules",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "passwordHash": { "type": "string", "maxLength": 128 },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "passwordHash", "isActive", "updatedAt"]
+    },
+    "UserRole": {
+      "title": "UserRole",
+      "description": "Authenticated principal session binding verified by password hash",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["principal"] },
+        "schoolId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "proofHash": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "schoolId", "proofHash", "email", "createdAt", "updatedAt"]
+    },
+    "Teacher": {
+      "title": "Teacher",
+      "description": "Teacher record assigned to a school",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 160 },
+        "nationalId": { "type": "string", "maxLength": 20 },
+        "code": { "type": "string", "maxLength": 40 },
+        "subject": { "type": "string", "maxLength": 100 },
+        "schoolId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolName": { "type": "string", "maxLength": 200 },
+        "jobDegree": { "type": "string", "maxLength": 80 },
+        "legalQuota": { "type": "number" },
+        "actualHours": { "type": "number" },
+        "status": { "type": "string", "enum": ["أصلي", "منتدب كلي", "منتدب جزئي"] },
+        "targetSchoolName": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "address": { "type": "string", "maxLength": 250 },
+        "qualification": { "type": "string", "maxLength": 160 },
+        "birthDate": { "type": "string", "maxLength": 30 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "code", "subject", "schoolId", "schoolName", "jobDegree", "legalQuota", "actualHours", "status", "updatedAt"]
+    },
+    "SchoolStaffMember": {
+      "title": "SchoolStaffMember",
+      "description": "School specialist, supervisor, admin clerk, or worker",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolName": { "type": "string", "maxLength": 200 },
+        "name": { "type": "string", "maxLength": 160 },
+        "nationalId": { "type": "string", "maxLength": 20 },
+        "code": { "type": "string", "maxLength": 40 },
+        "roleType": { "type": "string", "maxLength": 50 },
+        "jobTitle": { "type": "string", "maxLength": 120 },
+        "address": { "type": "string", "maxLength": 250 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "qualification": { "type": "string", "maxLength": 160 },
+        "birthDate": { "type": "string", "maxLength": 30 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "schoolName", "name", "roleType", "jobTitle", "updatedAt"]
+    },
+    "LeadershipMember": {
+      "title": "LeadershipMember",
+      "description": "School principal or vice principal record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolName": { "type": "string", "maxLength": 200 },
+        "name": { "type": "string", "maxLength": 160 },
+        "position": { "type": "string", "enum": ["مدير مدرسة", "وكيل"] },
+        "nationalId": { "type": "string", "maxLength": 20 },
+        "code": { "type": "string", "maxLength": 40 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "decisionNumber": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "schoolName", "name", "position", "updatedAt"]
+    },
+    "GlobalSettings": {
+      "title": "GlobalSettings",
+      "description": "Administration-controlled subjects, quotas, and global settings",
+      "type": "object",
+      "properties": {
+        "stageSubjects": { "type": "object" },
+        "defaultQuotas": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["stageSubjects", "updatedAt"]
+    },
+    "AdminSecurity": {
+      "title": "AdminSecurity",
+      "description": "Admin-only portal password configuration",
+      "type": "object",
+      "properties": {
+        "adminPassword": { "type": "string", "maxLength": 100 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["adminPassword", "updatedAt"]
+    },
+    "Instruction": {
+      "title": "Instruction",
+      "description": "Official coordination directive sent from administration to schools",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "body": { "type": "string", "maxLength": 2000 },
+        "priority": { "type": "string", "enum": ["عادي", "هام", "عاجل"] },
+        "targetStage": { "type": "string", "maxLength": 40 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "body", "priority", "targetStage", "isActive", "createdAt", "updatedAt"]
+    },
+    "CustomReport": {
+      "title": "CustomReport",
+      "description": "Approved school census deficit/surplus report",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolName": { "type": "string", "maxLength": 200 },
+        "subjects": { "type": "array" },
+        "professionals": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "schoolName", "subjects", "professionals", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized administration coordinators"
+    },
+    "/schoolDirectory/{schoolId}": {
+      "schema": { "$ref": "#/entities/SchoolDirectoryItem" },
+      "description": "Non-PII school list for unified login selection"
+    },
+    "/schools/{schoolId}": {
+      "schema": { "$ref": "#/entities/School" },
+      "description": "Schools data synced between administration and principals"
+    },
+    "/schools_private/{schoolId}": {
+      "schema": { "$ref": "#/entities/SchoolPrivate" },
+      "description": "Admin-only school plaintext passwords and activation status"
+    },
+    "/schoolAuthLookup/{schoolId}": {
+      "schema": { "$ref": "#/entities/SchoolAuthLookup" },
+      "description": "Hashed school credentials evaluated by Firestore security rules"
+    },
+    "/userRoles/{uid}": {
+      "schema": { "$ref": "#/entities/UserRole" },
+      "description": "Principal role bindings verified by proofHash"
+    },
+    "/teachers/{teacherId}": {
+      "schema": { "$ref": "#/entities/Teacher" },
+      "description": "Teachers assigned across schools"
+    },
+    "/schoolStaff/{staffId}": {
+      "schema": { "$ref": "#/entities/SchoolStaffMember" },
+      "description": "Specialists, activity supervisors, clerks, and service workers"
+    },
+    "/leadership/{leadId}": {
+      "schema": { "$ref": "#/entities/LeadershipMember" },
+      "description": "School principals and vice principals"
+    },
+    "/settings/global": {
+      "schema": { "$ref": "#/entities/GlobalSettings" },
+      "description": "Global subjects, quotas, and administration configuration"
+    },
+    "/settings/admin_security": {
+      "schema": { "$ref": "#/entities/AdminSecurity" },
+      "description": "Administration portal password settings"
+    },
+    "/instructions/{instructionId}": {
+      "schema": { "$ref": "#/entities/Instruction" },
+      "description": "Official directives from administration to schools"
+    },
+    "/customReports/{schoolId}": {
+      "schema": { "$ref": "#/entities/CustomReport" },
+      "description": "Official approved deficit and surplus reports per school"
+    }
+  }
+}

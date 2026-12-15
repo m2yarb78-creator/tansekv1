@@ -322,18 +322,21 @@ export function generateSchoolReport(
   school: School,
   teachers: Teacher[],
   subjectsConfig: SubjectRequirement[],
-  schoolStaff: SchoolStaffMember[] = []
+  schoolStaff: SchoolStaffMember[] = [],
+  defaultQuotas?: Record<string, number>
 ): SchoolReport {
   const schoolTeachers = teachers.filter(
     (t) => t.schoolId === school.id && t.status !== 'منتدب كلي'
   );
   const coreStage = getCoreStage(school.stage);
   const defaultLegalQuota =
-    coreStage === 'primary'
+    defaultQuotas?.[school.stage] ??
+    defaultQuotas?.[coreStage] ??
+    (coreStage === 'primary'
       ? Number(localStorage.getItem('default_quota_primary') || '20')
       : coreStage === 'preparatory'
       ? Number(localStorage.getItem('default_quota_preparatory') || '18')
-      : Number(localStorage.getItem('default_quota_secondary') || '18');
+      : Number(localStorage.getItem('default_quota_secondary') || '18'));
 
   const subjects = (subjectsConfig || []).map((sub) => {
     const matchingTeachers = schoolTeachers.filter(

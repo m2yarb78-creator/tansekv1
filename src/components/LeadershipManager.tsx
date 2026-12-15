@@ -21,8 +21,11 @@ export default function LeadershipManager({
 }: LeadershipManagerProps) {
   const [searchTerm, setSearchTerm] = useState('');
   const [positionFilter, setPositionFilter] = useState<string>('all');
+  const [schoolFilter, setSchoolFilter] = useState<string>('all');
+  const [sortBy, setSortBy] = useState<'name' | 'school' | 'position'>('name');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const [schoolId, setSchoolId] = useState(schools[0]?.id || '');
   const [name, setName] = useState('');
@@ -81,15 +84,24 @@ export default function LeadershipManager({
     resetForm();
   };
 
-  const filtered = leadership.filter((m) => {
-    const matchesSearch =
-      m.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      m.schoolName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      m.code.includes(searchTerm) ||
-      m.nationalId.includes(searchTerm);
-    const matchesPos = positionFilter === 'all' || m.position === positionFilter;
-    return matchesSearch && matchesPos;
-  });
+  const filtered = leadership
+    .filter((m) => {
+      const q = searchTerm.trim().toLowerCase();
+      const matchesSearch =
+        !q ||
+        m.name.toLowerCase().includes(q) ||
+        m.schoolName.toLowerCase().includes(q) ||
+        m.code.includes(q) ||
+        m.nationalId.includes(q);
+      const matchesPos = positionFilter === 'all' || m.position === positionFilter;
+      const matchesSchool = schoolFilter === 'all' || m.schoolId === schoolFilter;
+      return matchesSearch && matchesPos && matchesSchool;
+    })
+    .sort((a, b) => {
+      if (sortBy === 'school') return a.schoolName.localeCompare(b.schoolName, 'ar');
+      if (sortBy === 'position') return a.position.localeCompare(b.position, 'ar');
+      return a.name.localeCompare(b.name, 'ar');
+    });
 
   const handleExportExcel = () => {
     const rows = filtered.map((m) => ({
@@ -140,8 +152,8 @@ export default function LeadershipManager({
         </div>
       </div>
 
-      <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col md:flex-row gap-3 text-xs">
-        <div className="relative flex-1">
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+        <div className="relative">
           <Search size={15} className="absolute right-3 top-2.5 text-slate-400" />
           <input
             type="text"
@@ -152,13 +164,32 @@ export default function LeadershipManager({
           />
         </div>
         <select
+          value={schoolFilter}
+          onChange={(e) => setSchoolFilter(e.target.value)}
+          className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg outline-none font-bold"
+        >
+          <option value="all">كل المدارس</option>
+          {schools.map((s) => (
+            <option key={s.id} value={s.id}>{s.name}</option>
+          ))}
+        </select>
+        <select
           value={positionFilter}
           onChange={(e) => setPositionFilter(e.target.value)}
-          className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg outline-none"
+          className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg outline-none font-bold"
         >
           <option value="all">كل القيادات</option>
           <option value="مدير مدرسة">مدراء المدارس</option>
           <option value="وكيل">الوكلاء</option>
+        </select>
+        <select
+          value={sortBy}
+          onChange={(e) => setSortBy(e.target.value as any)}
+          className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg outline-none font-bold"
+        >
+          <option value="name">فرز حسب: الاسم</option>
+          <option value="school">فرز حسب: المدرسة</option>
+          <option value="position">فرز حسب: المنصب</option>
         </select>
       </div>
 
@@ -186,16 +217,33 @@ export default function LeadershipManager({
                 >
                   <Edit2 size={12} />
                 </button>
-                <button
-                  onClick={() => {
-                    if (confirm('حذف سجل القيادة المدرسية؟')) {
-                      onDeleteLeadership(m.id);
-                    }
-                  }}
-                  className="p-1.5 bg-red-50 hover:bg-red-100 text-red-600 rounded border border-red-100 cursor-pointer"
-                >
-                  <Trash2 size={12} />
-                </button>
+                {confirmDeleteId === m.id ? (
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => {
+                        onDeleteLeadership(m.id);
+                        setConfirmDeleteId(null);
+                      }}
+                      className="px-2 py-1 bg-red-600 text-white rounded text-[10px] font-bold cursor-pointer"
+                    >
+                      تأكيد
+                    </button>
+                    <button
+                      onClick={() => setConfirmDeleteId(null)}
+                      className="px-2 py-1 bg-slate-200 text-slate-700 rounded text-[10px] font-bold cursor-pointer"
+                    >
+                      إلغاء
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    onClick={() => setConfirmDeleteId(m.id)}
+                    className="p-1.5 bg-red-50 hover:bg-red-100 text-red-600 rounded border border-red-100 cursor-pointer"
+                    title="حذف"
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                )}
               </div>
             </div>
 

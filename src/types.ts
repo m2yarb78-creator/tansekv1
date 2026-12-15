@@ -42,12 +42,31 @@ export interface School {
   academicYear: string;
   address?: string;
   password?: string;
+  isActive?: boolean;
   boysCount?: number;
   girlsCount?: number;
   studentBoysCount?: number;
   studentGirlsCount?: number;
   studentTotalCount?: number;
   createdAt: string;
+  updatedAt?: string;
+}
+
+export interface SchoolDirectoryEntry {
+  id: string;
+  code: string;
+  name: string;
+  stage: SchoolStage;
+  type: 'بنين' | 'بنات' | 'مشترك';
+  isPublic: boolean;
+  updatedAt?: string;
+}
+
+export interface SchoolPrivateCredential {
+  schoolId: string;
+  password: string;
+  isActive: boolean;
+  updatedAt?: string;
 }
 
 export interface Teacher {
@@ -78,6 +97,8 @@ export interface SubjectRequirement {
 }
 
 export type StageSubjectConfig = Record<SchoolStage, SubjectRequirement[]>;
+
+export type DefaultQuotasConfig = Record<string, number>;
 
 export interface LeadershipMember {
   id: string;
@@ -137,4 +158,20 @@ export interface SchoolReport {
   schoolName: string;
   subjects: SubjectReportRow[];
   professionals: ProfessionalReportRow[];
+  updatedAt?: string;
 }
+
+export type InstructionPriority = 'عادي' | 'هام' | 'عاجل';
+
+export interface Instruction {
+  id: string;
+  title: string;
+  body: string;
+  priority: InstructionPriority;
+  targetStage: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type SyncStatus = 'synced' | 'syncing' | 'offline' | 'error';
