@@ -1,0 +1,8 @@
+{
+  "name": "منصة تنسيق أبو حماد التعليمية",
+  "description": "نظام إدارة وحصر العجز والزيادة للمعلمين والعاملين بمدارس إدارة أبو حماد التعليمية",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
